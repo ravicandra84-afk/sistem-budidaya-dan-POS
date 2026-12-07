@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { BatchesService } from "../src/modules/batches/batches.service";
 import { PrismaService } from "../src/modules/prisma/prisma.service";
 import type { AuthenticatedUser } from "../src/common/auth/jwt-auth.guard";
@@ -123,5 +124,69 @@ describe("BatchesService sale readiness", () => {
       ),
     ).rejects.toMatchObject({ code: "INVALID_IDEMPOTENCY_KEY" });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("BatchesService computed remaining stock", () => {
+  it("uses calculate_batch_stock for both list and detail responses", async () => {
+    const now = new Date("2026-12-07T04:00:00.000Z");
+    const batch = {
+      id: batchId,
+      batchCode: "PFI-BCH-20261207-001",
+      status: "active",
+      saleReadiness: "SIAP_JUAL",
+      createdBy: actorId,
+      createdAt: now,
+      species: {
+        id: actorId,
+        speciesCode: "NILA",
+        speciesName: "Nila",
+      },
+      incomingFish: {
+        id: idempotencyId,
+        entryDate: now,
+        quantity: 100,
+        purchaseCapital: new Prisma.Decimal("100.00"),
+        shippingCapital: new Prisma.Decimal("10.00"),
+        weightSamplePer500: null,
+        fishSize: "3-5 cm",
+        createdAt: now,
+        void: null,
+      },
+      saleReadinessHistories: [],
+    };
+    const batchModel = {
+      count: jest.fn().mockResolvedValue(1),
+      findMany: jest.fn().mockResolvedValue([batch]),
+      findUnique: jest.fn().mockResolvedValue(batch),
+    };
+    const queryRaw = jest
+      .fn()
+      .mockResolvedValueOnce([{ batch_id: batchId, remaining_stock: 42n }])
+      .mockResolvedValueOnce([{ batch_id: batchId, remaining_stock: 42n }]);
+    const prisma = {
+      batch: batchModel,
+      $queryRaw: queryRaw,
+      $transaction: jest.fn((operations: Promise<unknown>[]) =>
+        Promise.all(operations),
+      ),
+    } as unknown as PrismaService;
+    const service = new BatchesService(prisma);
+
+    const list = await service.list({ page: 1, limit: 20 } as never);
+    const detail = await service.getById(batchId);
+
+    expect(list.data.items[0]?.batch).toMatchObject({
+      current_stock: 42,
+      remaining_stock: 42,
+    });
+    expect(detail.data.batch).toMatchObject({
+      current_stock: 42,
+      remaining_stock: 42,
+    });
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(queryRaw.mock.calls.every(([query]) =>
+      (query as Prisma.Sql).sql.includes('"calculate_batch_stock"'),
+    )).toBe(true);
   });
 });

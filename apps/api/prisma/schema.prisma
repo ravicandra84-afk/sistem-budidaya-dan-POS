@@ -235,6 +235,7 @@ model FishSale {
   saleCode      String        @unique(map: "fish_sales_sale_code_key") @map("sale_code") @db.VarChar(50)
   batchId       String?       @map("batch_id") @db.Uuid
   productId     String?       @map("product_id") @db.Uuid
+  checkoutGroupId String?     @map("checkout_group_id") @db.Uuid
   /// Positive count; API mode validation and database checks enforce valid precision.
   quantity      Decimal       @db.Decimal(12, 2)
   /// Snapshot unit price; checks and multiplication are enforced in SQL.
@@ -253,6 +254,7 @@ model FishSale {
 
   @@index([batchId], map: "idx_fish_sales_batch_id")
   @@index([productId], map: "idx_fish_sales_product_id")
+  @@index([checkoutGroupId], map: "fish_sales_checkout_group_id_idx")
   @@index([createdBy], map: "idx_fish_sales_created_by")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_fish_sales_created_at_id")
   @@map("fish_sales")

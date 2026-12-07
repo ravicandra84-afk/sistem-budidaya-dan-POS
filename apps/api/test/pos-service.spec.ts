@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { PosService } from "../src/modules/pos/pos.service";
 import { PosCatalogService } from "../src/modules/pos/pos-catalog.service";
 import { PrismaService } from "../src/modules/prisma/prisma.service";
@@ -82,11 +83,256 @@ function createService() {
   };
 }
 
+function createMultiItemSaleService() {
+  const productRows = [
+    {
+      id: "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1",
+      sku: "FISH-NILA-35",
+      name: "Nila",
+      tracking_mode: "BATCH_TRACKED" as const,
+      species: "Nila",
+      size_label: "3-5 cm",
+      variant_label: null,
+      unit: "ekor",
+      unit_price: new Prisma.Decimal(100),
+      stock_quantity: null,
+      is_active: true,
+      category_is_active: true,
+    },
+    {
+      id: "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2",
+      sku: "FEED-001",
+      name: "Pakan",
+      tracking_mode: "NON_BATCH" as const,
+      species: null,
+      size_label: null,
+      variant_label: null,
+      unit: "kg",
+      unit_price: new Prisma.Decimal("2.00"),
+      stock_quantity: new Prisma.Decimal("10.00"),
+      is_active: true,
+      category_is_active: true,
+    },
+  ];
+  const batchRows = [
+    {
+      id: "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
+      batch_code: "PFI-BCH-20261207-001",
+      status: "active",
+      sale_readiness: "SIAP_JUAL",
+      species_id: actorId,
+      species_name: "Nila",
+      fish_size: "3-5 cm",
+      current_stock: 10n,
+    },
+  ];
+  const queryRaw = jest.fn((query: unknown) => {
+    const sql =
+      Array.isArray(query) && query.every((part) => typeof part === "string")
+        ? query.join("")
+        : ((query as { sql?: string } | null)?.sql ?? "");
+    if (sql.includes('INSERT INTO "idempotency_keys"')) {
+      return Promise.resolve([{ id: "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4" }]);
+    }
+    if (sql.includes('FROM "products" AS "product"')) {
+      return Promise.resolve(productRows);
+    }
+    if (sql.includes('FROM "batches" AS "batch"')) {
+      return Promise.resolve(batchRows);
+    }
+    if (sql.includes('UPDATE "sale_daily_sequences"')) {
+      return Promise.resolve([{ last_number: 2n }]);
+    }
+    return Promise.resolve([]);
+  });
+  const saleCreate = jest.fn(({ data }: { data: Record<string, unknown> }) =>
+    Promise.resolve({
+      id: data.id,
+      saleCode: data.saleCode,
+      createdAt: new Date("2026-12-07T04:00:00.000Z"),
+    }),
+  );
+  const transactionContext = {
+    $queryRaw: queryRaw,
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    fishSale: { create: saleCreate },
+    auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+  };
+  const prisma = {
+    $transaction: jest.fn((operation: (tx: typeof transactionContext) => unknown) =>
+      Promise.resolve(operation(transactionContext)),
+    ),
+  } as unknown as PrismaService;
+
+  return { service: new PosService(prisma), queryRaw, saleCreate, transactionContext };
+}
+
+describe("PosService multi-item checkout", () => {
+  it("stores batch and non-batch lines in one checkout group and audits each row", async () => {
+    const { service, saleCreate, transactionContext } =
+      createMultiItemSaleService();
+    const response = await service.createSale(
+      {
+        id: actorId,
+        name: "POS Tester",
+        email: "tester@example.test",
+        role: "Kasir",
+      },
+      {
+        items: [
+          {
+            product_id: "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1",
+            expected_unit_price: 100,
+            batch_allocations: [
+              {
+                batch_id: "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
+                quantity: 2,
+              },
+            ],
+          },
+          {
+            product_id: "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2",
+            expected_unit_price: 2,
+            quantity: 1.25,
+          },
+        ],
+        payment_method: "cash",
+        cash_received: 250,
+      },
+      "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5",
+      {
+        requestId: "request-cart",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    const responseData = response.data as {
+      sale: {
+        checkout_group_id: string;
+        items: unknown[];
+        grand_total: number;
+        change_due: number;
+      };
+      receipt: Record<string, unknown>;
+    };
+    const checkoutGroupId = responseData.sale.checkout_group_id;
+    expect(responseData.sale.items).toHaveLength(2);
+    expect(responseData.sale.grand_total).toBe(202.5);
+    expect(responseData.sale.change_due).toBe(47.5);
+    expect(responseData.receipt).toMatchObject({
+      checkout_group_id: checkoutGroupId,
+      grand_total: 202.5,
+      items: expect.any(Array),
+    });
+    expect(saleCreate).toHaveBeenCalledTimes(2);
+    expect(
+      saleCreate.mock.calls.map(([input]) => input.data.checkoutGroupId),
+    ).toEqual([checkoutGroupId, checkoutGroupId]);
+    expect(transactionContext.auditLog.create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("PosService checkout group VOID", () => {
+  it("voids every sale row in the group and writes an audit for each row", async () => {
+    const checkoutGroupId = "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1";
+    const secondSaleId = "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2";
+    const productIds = [
+      "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
+      "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4",
+    ];
+    const sales = [
+      { id: checkoutGroupId, batch_id: null, product_id: productIds[0] },
+      { id: secondSaleId, batch_id: null, product_id: productIds[1] },
+    ];
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql =
+        Array.isArray(query) && query.every((part) => typeof part === "string")
+          ? query.join("")
+          : ((query as { sql?: string } | null)?.sql ?? "");
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5" }]);
+      }
+      if (sql.includes('FROM "fish_sales"') && sql.includes('WHERE "id" =')) {
+        return Promise.resolve([
+          {
+            id: checkoutGroupId,
+            batch_id: null,
+            product_id: productIds[0],
+            checkout_group_id: checkoutGroupId,
+          },
+        ]);
+      }
+      if (sql.includes('FROM "fish_sales"') && sql.includes('"checkout_group_id"')) {
+        return Promise.resolve(sales);
+      }
+      if (sql.includes('FROM "products"')) {
+        const id = (query as { values?: unknown[] }).values?.[0];
+        return Promise.resolve([{ id }]);
+      }
+      if (sql.includes("lock_fish_sale_for_update")) {
+        return Promise.resolve([{ sale_id: sales[0]?.id, batch_id: null }]);
+      }
+      if (sql.includes('FROM "fish_sale_voids"')) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+    const transactionContext = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      fishSaleVoid: {
+        create: jest.fn().mockResolvedValue({
+          voidedAt: new Date("2026-12-07T04:30:00.000Z"),
+        }),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transactionContext) => unknown) =>
+        Promise.resolve(operation(transactionContext)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosService(prisma);
+
+    const response = await service.voidSale(
+      checkoutGroupId,
+      {} as never,
+      {
+        id: actorId,
+        name: "POS Tester",
+        email: "tester@example.test",
+        role: "Kasir",
+      },
+      "f6f6f6f6-f6f6-46f6-86f6-f6f6f6f6f6f6",
+      {
+        requestId: "request-group-void",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    expect(response.data).toMatchObject({
+      sale_id: checkoutGroupId,
+      voided_sale_ids: [checkoutGroupId, secondSaleId],
+      status: "voided",
+    });
+    expect(transactionContext.fishSaleVoid.create).toHaveBeenCalledTimes(2);
+    expect(transactionContext.auditLog.create).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("PosService sales queries", () => {
   it("applies inclusive date/status filters, stable ordering, and derived VOID status", async () => {
-    const { service, fishSale } = createService();
-    fishSale.count.mockResolvedValue(1);
+    const { service, fishSale, queryRaw } = createService();
     fishSale.findMany.mockResolvedValue([createSaleRecord(true)]);
+    queryRaw
+      .mockResolvedValueOnce([{ total_items: 1n }])
+      .mockResolvedValueOnce([
+        {
+          group_id: saleId,
+          created_at: new Date("2026-11-20T03:00:00.000Z"),
+          sale_ids: [saleId],
+          has_checkout_group: false,
+          total_items: 1n,
+        },
+      ]);
     const startDate = "2026-11-20T02:00:00.000Z";
     const endDate = "2026-11-20T05:00:00.000Z";
 
@@ -101,18 +347,11 @@ describe("PosService sales queries", () => {
       "request-sales",
     );
 
-    const where = {
-      createdAt: { gte: new Date(startDate), lte: new Date(endDate) },
-      void: { isNot: null },
-    };
-    expect(fishSale.count).toHaveBeenCalledWith({ where });
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(queryRaw.mock.calls[0]![0].join("")).toContain('"sale"."created_at" >=');
+    expect(queryRaw.mock.calls[1]![0].join("")).toContain('"sale_void"."sale_id"');
     expect(fishSale.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where,
-        skip: 5,
-        take: 5,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      }),
+      expect.objectContaining({ where: { id: { in: [saleId] } } }),
     );
     expect(response.data.items[0]).toMatchObject({
       id: saleId,
@@ -123,10 +362,11 @@ describe("PosService sales queries", () => {
   });
 
   it("returns the derived status for sale detail and reports missing sales", async () => {
-    const { service, fishSale } = createService();
+    const { service, fishSale, queryRaw } = createService();
     fishSale.findUnique
       .mockResolvedValueOnce(createSaleRecord())
       .mockResolvedValueOnce(null);
+    queryRaw.mockResolvedValueOnce([{ checkout_group_id: null }]);
 
     const detail = await service.getSale(saleId, "request-sale-detail");
     expect(detail.data).toMatchObject({ id: saleId, status: "active" });
@@ -377,8 +617,9 @@ describe("PosService receipt access", () => {
   };
 
   it("returns exactly nine receipt fields for the active sale creator", async () => {
-    const { service, fishSale } = createService();
+    const { service, fishSale, queryRaw } = createService();
     fishSale.findUnique.mockResolvedValue(createSaleRecord());
+    queryRaw.mockResolvedValueOnce([{ checkout_group_id: null }]);
 
     const response = await service.getReceipt(
       saleId,
@@ -392,6 +633,7 @@ describe("PosService receipt access", () => {
       "species_name",
       "fish_size",
       "quantity",
+      "unit",
       "unit_price",
       "total_payment",
       "payment_method",
@@ -403,6 +645,7 @@ describe("PosService receipt access", () => {
       species_name: "Test Fish",
       fish_size: "3-5 cm",
       quantity: 2,
+      unit: "",
       unit_price: 1250,
       total_payment: 2500,
       payment_method: "cash",
@@ -412,10 +655,13 @@ describe("PosService receipt access", () => {
   });
 
   it("denies another actor and blocks receipts for VOID sales", async () => {
-    const { service, fishSale } = createService();
+    const { service, fishSale, queryRaw } = createService();
     fishSale.findUnique
       .mockResolvedValueOnce(createSaleRecord())
       .mockResolvedValueOnce(createSaleRecord(true));
+    queryRaw
+      .mockResolvedValueOnce([{ checkout_group_id: null }])
+      .mockResolvedValueOnce([{ checkout_group_id: null }]);
 
     await expect(
       service.getReceipt(saleId, { ...creator, id: batchId }, "request-denied"),
@@ -425,6 +671,186 @@ describe("PosService receipt access", () => {
     ).rejects.toMatchObject({
       code: "RECEIPT_NOT_AVAILABLE",
     });
+  });
+});
+
+describe("PosCatalogService sellable catalog", () => {
+  it("serializes and rejects an active duplicate batch product", async () => {
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql =
+        Array.isArray(query) && query.every((part) => typeof part === "string")
+          ? query.join("")
+          : ((query as { sql?: string } | null)?.sql ?? "");
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4" }]);
+      }
+      if (sql.includes('SELECT "id" FROM "products"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      return Promise.resolve([]);
+    });
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: batchId,
+          isActive: true,
+          requiresBatch: true,
+        }),
+      },
+      product: { create: jest.fn() },
+      auditLog: { create: jest.fn() },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+    const actor: AuthenticatedUser = {
+      id: actorId,
+      name: "Owner Test",
+      email: "owner@example.test",
+      role: "Owner",
+    };
+
+    await expect(
+      service.createProduct(
+        actor,
+        {
+          category_id: batchId,
+          sku: "FISH-NILA-35-NEW",
+          name: "Nila 3-5 cm",
+          tracking_mode: "BATCH_TRACKED",
+          species: "Nila",
+          size_label: "3-5 cm",
+          variant_label: "",
+          unit: "ekor",
+          unit_price: 2500,
+          stock_quantity: null,
+          is_active: true,
+        },
+        "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5",
+        {
+          requestId: "request-duplicate-product",
+          socket: { remoteAddress: "127.0.0.1" },
+        } as never,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "PRODUCT_ALREADY_EXISTS" });
+    expect(rawQueries.mock.calls.some(([query]) => {
+      const sql =
+        Array.isArray(query) && query.every((part) => typeof part === "string")
+          ? query.join("")
+          : ((query as { sql?: string } | null)?.sql ?? "");
+      return sql.includes("pg_advisory_xact_lock");
+    })).toBe(true);
+    expect(transaction.product.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-ekor units for batch-tracked products before a transaction", async () => {
+    const prisma = {
+      $transaction: jest.fn(),
+      $queryRaw: jest.fn(),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+    const actor: AuthenticatedUser = {
+      id: actorId,
+      name: "POS Tester",
+      email: "tester@example.test",
+      role: "Owner",
+    };
+
+    await expect(
+      service.createProduct(
+        actor,
+        {
+          category_id: batchId,
+          sku: "FISH-NILA-35",
+          name: "Nila 3-5 cm",
+          tracking_mode: "BATCH_TRACKED",
+          species: "Nila",
+          size_label: "3-5 cm",
+          variant_label: null,
+          unit: "kg",
+          unit_price: 2500,
+          stock_quantity: null,
+        } as never,
+        "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4",
+        {
+          requestId: "request-unit",
+          socket: { remoteAddress: "127.0.0.1" },
+        } as never,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "INVALID_PAYLOAD" });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("returns ready batches in FIFO order by entry date and batch creation", async () => {
+    const category = {
+      id: actorId,
+      name: "Benih Ikan",
+      code: "BENIH-IKAN",
+      requiresBatch: true,
+      isActive: true,
+      createdAt: new Date("2026-11-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-11-01T00:00:00.000Z"),
+    };
+    const product = {
+      id: saleId,
+      categoryId: actorId,
+      sku: "FISH-NILA-35",
+      name: "Nila 3-5 cm",
+      trackingMode: "BATCH_TRACKED",
+      species: "Nila",
+      sizeLabel: "3-5 cm",
+      variantLabel: null,
+      unit: "ekor",
+      unitPrice: new Prisma.Decimal(2500),
+      stockQuantity: null,
+      isActive: true,
+      createdAt: new Date("2026-11-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-11-01T00:00:00.000Z"),
+      category,
+    };
+    const productModel = { findMany: jest.fn().mockResolvedValue([product]) };
+    const batchRows = [
+      {
+        batch_id: batchId,
+        batch_code: "PFI-BCH-20261201-001",
+        entry_date: new Date("2026-12-01T00:00:00.000Z"),
+        species_name: "Nila",
+        fish_size: "3-5 cm",
+        current_stock: 20n,
+        sale_readiness: "SIAP_JUAL",
+      },
+      {
+        batch_id: saleId,
+        batch_code: "PFI-BCH-20261202-001",
+        entry_date: new Date("2026-12-02T00:00:00.000Z"),
+        species_name: "Nila",
+        fish_size: "3-5 cm",
+        current_stock: 15n,
+        sale_readiness: "SIAP_JUAL",
+      },
+    ];
+    const queryRaw = jest.fn().mockResolvedValue(batchRows);
+    const prisma = {
+      product: productModel,
+      $queryRaw: queryRaw,
+    } as unknown as PrismaService;
+
+    const response = await new PosCatalogService(prisma).getSellableCatalog(
+      "request-fifo",
+    );
+
+    expect(queryRaw.mock.calls[0]![0].join("")).toContain(
+      'ORDER BY "receipt"."entry_date" ASC, "batch"."created_at" ASC, "batch"."id" ASC',
+    );
+    expect(response.data.items[0]?.batches.map((batch) => batch.batch_code)).toEqual([
+      "PFI-BCH-20261201-001",
+      "PFI-BCH-20261202-001",
+    ]);
   });
 });
 

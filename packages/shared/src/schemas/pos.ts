@@ -25,7 +25,7 @@ const quantity2 = z
 const batchAllocationSchema = z
   .object({
     batch_id: z.uuid(),
-    quantity: z.number().int().min(1),
+    quantity: z.number().int().min(1).max(1_000_000),
   })
   .strict();
 
@@ -126,6 +126,65 @@ const saleAliases = {
   transferConfirmed: "transfer_confirmed",
 };
 
+const cartItemAliases = {
+  productId: "product_id",
+  expectedUnitPrice: "expected_unit_price",
+  batchAllocations: "batch_allocations",
+};
+
+function normalizeSaleAliases(value: unknown): unknown {
+  const normalized = normalizeAliases(value, saleAliases);
+  if (
+    typeof normalized !== "object" ||
+    normalized === null ||
+    Array.isArray(normalized) ||
+    !Array.isArray((normalized as Record<string, unknown>).items)
+  ) {
+    return normalized;
+  }
+
+  // Normalize item aliases at the same boundary as legacy sale aliases.
+  return {
+    ...(normalized as Record<string, unknown>),
+    items: ((normalized as { items: unknown[] }).items).map((item) =>
+      normalizeAliases(item, cartItemAliases),
+    ),
+  };
+}
+
+const cartSaleItemSchema = z
+  .object({
+    product_id: z.uuid(),
+    expected_unit_price: money2(0.01, 10_000_000),
+    batch_allocations: z.array(batchAllocationSchema).min(1).optional(),
+    quantity: quantity2.optional(),
+  })
+  .strict()
+  .superRefine((item, context) => {
+    // A cart line uses allocations for batches or quantity for non-batch stock.
+    if (
+      (item.batch_allocations === undefined) ===
+      (item.quantity === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Isi batch_allocations atau quantity untuk setiap item.",
+        path: ["quantity"],
+      });
+    }
+    const allocations = item.batch_allocations ?? [];
+    if (
+      new Set(allocations.map((allocation) => allocation.batch_id)).size !==
+      allocations.length
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "batch_id tidak boleh duplikat dalam satu item.",
+        path: ["batch_allocations"],
+      });
+    }
+  });
+
 const createSaleBodySchema = z.discriminatedUnion("payment_method", [
   z
     .object({
@@ -145,9 +204,26 @@ const createSaleBodySchema = z.discriminatedUnion("payment_method", [
     .superRefine(validateSaleBatchSelection),
 ]);
 
+const createCartSaleBodySchema = z.discriminatedUnion("payment_method", [
+  z
+    .object({
+      items: z.array(cartSaleItemSchema).min(1),
+      payment_method: z.literal("cash"),
+      cash_received: money2(0, 999_999_999_999.99),
+    })
+    .strict(),
+  z
+    .object({
+      items: z.array(cartSaleItemSchema).min(1),
+      payment_method: z.literal("transfer"),
+      transfer_confirmed: z.literal(true),
+    })
+    .strict(),
+]);
+
 export const createSaleSchema = z.preprocess(
-  (value) => normalizeAliases(value, saleAliases),
-  createSaleBodySchema,
+  normalizeSaleAliases,
+  z.union([createCartSaleBodySchema, createSaleBodySchema]),
 );
 
 export type CreateSaleInput = z.infer<typeof createSaleSchema>;
@@ -273,20 +349,52 @@ const hasValidProductPriceForMode = (product: {
   product.unit_price === undefined ||
   Number.isInteger(product.unit_price);
 
+const hasValidProductUnitForMode = (product: {
+  tracking_mode?: "BATCH_TRACKED" | "NON_BATCH" | undefined;
+  unit?: string | undefined;
+}) =>
+  product.tracking_mode !== "BATCH_TRACKED" ||
+  product.unit === undefined ||
+  product.unit === "ekor";
+
+function normalizeProductAliases(value: unknown): unknown {
+  const normalized = normalizeAliases(value, productAliases);
+  if (
+    typeof normalized !== "object" ||
+    normalized === null ||
+    Array.isArray(normalized)
+  ) {
+    return normalized;
+  }
+  const product = normalized as Record<string, unknown>;
+  if (
+    product.tracking_mode === "BATCH_TRACKED" &&
+    typeof product.unit === "string"
+  ) {
+    // Batch-tracked units are stored in normalized lowercase form.
+    return { ...product, unit: product.unit.trim().toLowerCase() };
+  }
+  return normalized;
+}
+
 export const createProductSchema = z.preprocess(
-  (value) => normalizeAliases(value, productAliases),
+  normalizeProductAliases,
   z
     .object(productFields)
     .strict()
     .refine(hasValidProductPriceForMode, {
       message: "Harga BATCH_TRACKED harus berupa bilangan bulat Rupiah.",
       path: ["unit_price"],
+    })
+    .refine(hasValidProductUnitForMode, {
+      message: "Satuan BATCH_TRACKED harus ekor.",
+      path: ["unit"],
     }),
 );
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 
 export const updateProductSchema = z.preprocess(
-  (value) => normalizeAliases(value, productAliases),
+  normalizeProductAliases,
   z
     .object({
       category_id: productFields.category_id.optional(),
@@ -306,6 +414,10 @@ export const updateProductSchema = z.preprocess(
     .refine(hasValidProductPriceForMode, {
       message: "Harga BATCH_TRACKED harus berupa bilangan bulat Rupiah.",
       path: ["unit_price"],
+    })
+    .refine(hasValidProductUnitForMode, {
+      message: "Satuan BATCH_TRACKED harus ekor.",
+      path: ["unit"],
     }),
 );
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;

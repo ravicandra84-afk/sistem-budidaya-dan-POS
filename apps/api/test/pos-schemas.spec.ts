@@ -23,7 +23,60 @@ describe("POS shared sale contract", () => {
   it("exports the approved payment methods and create-sale errors", () => {
     expect(PAYMENT_METHODS).toEqual(["cash", "transfer"]);
     expect(POS_ERROR_CODES).toContain("PRICE_CHANGED");
+    expect(POS_ERROR_CODES).toContain("PRICE_MISMATCH");
     expect(POS_ERROR_CODES).toContain("INSUFFICIENT_STOCK");
+  });
+
+  it("accepts multi-item carts with batch allocations or non-batch quantity", () => {
+    const productId = "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1";
+    const batchId = "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2";
+    expect(
+      createSaleSchema.safeParse({
+        items: [
+          {
+            product_id: productId,
+            expected_unit_price: 2500,
+            batch_allocations: [{ batch_id: batchId, quantity: 2 }],
+          },
+          {
+            product_id: "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
+            expected_unit_price: 1250.5,
+            quantity: 1.25,
+          },
+        ],
+        payment_method: "cash",
+        cash_received: 10000,
+      }).success,
+    ).toBe(true);
+    expect(
+      createSaleSchema.safeParse({
+        items: [],
+        payment_method: "transfer",
+        transfer_confirmed: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      createSaleSchema.safeParse({
+        items: [
+          {
+            product_id: productId,
+            expected_unit_price: 2500,
+            batch_allocations: [{ batch_id: batchId, quantity: 1_000_001 }],
+          },
+        ],
+        payment_method: "transfer",
+        transfer_confirmed: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      createSaleSchema.safeParse({
+        items: [
+          { product_id: productId, expected_unit_price: 2500 },
+        ],
+        payment_method: "transfer",
+        transfer_confirmed: true,
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts cash and confirmed transfer payloads", () => {
@@ -93,6 +146,40 @@ describe("POS shared sale contract", () => {
         unitPrice: 1250.5,
         stockQuantity: 5,
       }).success,
+    ).toBe(true);
+    const batchProduct = createProductSchema.parse({
+      category_id: sale.batch_id,
+      sku: "FISH-001",
+      name: "Nila 3-5 cm",
+      tracking_mode: "BATCH_TRACKED",
+      species: "Nila",
+      size_label: "3-5 cm",
+      unit: "EKOR",
+      unit_price: 2500,
+      stock_quantity: null,
+    });
+    expect(batchProduct.unit).toBe("ekor");
+    expect(
+      createProductSchema.safeParse({
+        category_id: sale.batch_id,
+        sku: "FISH-002",
+        name: "Nila 3-5 cm",
+        tracking_mode: "BATCH_TRACKED",
+        species: "Nila",
+        size_label: "3-5 cm",
+        unit: "kg",
+        unit_price: 2500,
+        stock_quantity: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      updateProductSchema.safeParse({
+        tracking_mode: "BATCH_TRACKED",
+        unit: "kg",
+      }).success,
+    ).toBe(false);
+    expect(
+      updateProductSchema.safeParse({ tracking_mode: "BATCH_TRACKED" }).success,
     ).toBe(true);
     expect(
       updateProductSchema.safeParse({ unit_price: 10_000_000.01 }).success,

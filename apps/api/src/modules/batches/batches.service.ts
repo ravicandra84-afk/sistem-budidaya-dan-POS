@@ -7,7 +7,6 @@ import type { RequestWithId } from "../../common/http/request-id.middleware";
 import { loadApiEnvironment } from "../../config/env";
 import { PrismaService } from "../prisma/prisma.service";
 import { hashBusinessPayload, isUuidV4 } from "../receiving/idempotency";
-import { calculateBatchStock } from "./batch-stock";
 import type { SaleReadinessInput } from "./batches.schemas";
 
 const readinessEndpoint = (batchId: string) =>
@@ -67,6 +66,9 @@ export class BatchesService {
         },
       }),
     ]);
+    const remainingStockByBatch = await this.getRemainingStockByBatch(
+      batches.map((batch) => batch.id),
+    );
 
     return {
       status: "success" as const,
@@ -78,10 +80,8 @@ export class BatchesService {
             batch_code: batch.batchCode,
             status: batch.status,
             sale_readiness: batch.saleReadiness,
-            current_stock: calculateBatchStock({
-              receivedQuantity: batch.incomingFish?.quantity ?? 0,
-              receiptVoided: batch.incomingFish?.void !== null,
-            }),
+            current_stock: remainingStockByBatch.get(batch.id) ?? 0,
+            remaining_stock: remainingStockByBatch.get(batch.id) ?? 0,
             created_at: batch.createdAt.toISOString(),
           },
           species: {
@@ -120,6 +120,8 @@ export class BatchesService {
     });
     if (!batch)
       throw new ApiException(404, "BATCH_NOT_FOUND", "Batch tidak ditemukan.");
+    const remainingStock =
+      (await this.getRemainingStockByBatch([batch.id])).get(batch.id) ?? 0;
 
     return {
       status: "success" as const,
@@ -130,10 +132,8 @@ export class BatchesService {
           batch_code: batch.batchCode,
           status: batch.status,
           sale_readiness: batch.saleReadiness,
-          current_stock: calculateBatchStock({
-            receivedQuantity: batch.incomingFish?.quantity ?? 0,
-            receiptVoided: batch.incomingFish?.void !== null,
-          }),
+          current_stock: remainingStock,
+          remaining_stock: remainingStock,
           created_at: batch.createdAt.toISOString(),
         },
         species: {
@@ -289,6 +289,27 @@ export class BatchesService {
       created_at: incomingFish.createdAt.toISOString(),
       voided: incomingFish.void !== null,
     };
+  }
+
+  private async getRemainingStockByBatch(
+    batchIds: string[],
+  ): Promise<Map<string, number>> {
+    if (batchIds.length === 0) return new Map();
+    // Use the database stock function shared with POS and its write triggers.
+    const rows = await this.prisma.$queryRaw<
+      Array<{ batch_id: string; remaining_stock: bigint }>
+    >(Prisma.sql`
+      SELECT "id" AS batch_id,
+             "calculate_batch_stock"("id") AS remaining_stock
+      FROM "batches"
+      WHERE "id" IN (${Prisma.join(
+        batchIds.map((batchId) => Prisma.sql`${batchId}::uuid`),
+      )})
+      ORDER BY "id" ASC
+    `);
+    return new Map(
+      rows.map((row) => [row.batch_id, Number(row.remaining_stock)]),
+    );
   }
 
   private mapSaleReadinessHistory(

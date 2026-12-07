@@ -14,6 +14,7 @@ export type PosSaleStatus = (typeof POS_SALE_STATUSES)[number];
 export const POS_ERROR_CODES = [
   "PRICE_NOT_CONFIGURED",
   "PRICE_CHANGED",
+  "PRICE_MISMATCH",
   "INSUFFICIENT_STOCK",
   "BATCH_NOT_ACTIVE",
   "BATCH_NOT_FOUND",

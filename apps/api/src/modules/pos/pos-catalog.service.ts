@@ -28,6 +28,7 @@ type Mutation = (transaction: Prisma.TransactionClient) => Promise<unknown>;
 type CatalogBatchRow = {
   batch_id: string;
   batch_code: string;
+  entry_date: Date;
   species_name: string;
   fish_size: string;
   current_stock: bigint;
@@ -178,6 +179,12 @@ export class PosCatalogService {
       "PRICE_ALREADY_EXISTS",
       "Harga untuk kombinasi spesies dan ukuran ini sudah tersedia.",
       async (transaction) => {
+        await this.assertUniqueActiveBatchProduct(transaction, {
+          tracking_mode: "BATCH_TRACKED",
+          species: species.speciesName,
+          size_label: input.fish_size,
+          is_active: true,
+        });
         const existing = await transaction.product.findFirst({
           where: {
             trackingMode: "BATCH_TRACKED",
@@ -202,7 +209,7 @@ export class PosCatalogService {
             trackingMode: "BATCH_TRACKED",
             species: species.speciesName,
             sizeLabel: input.fish_size,
-            unit: "EKOR",
+            unit: "ekor",
             unitPrice: new Prisma.Decimal(input.price_per_fish.toString()),
             stockQuantity: null,
           },
@@ -467,6 +474,7 @@ export class PosCatalogService {
     request: RequestWithId,
   ) {
     this.assertPriceInRange(input.unit_price, input.tracking_mode);
+    this.assertBatchUnit(input.tracking_mode, input.unit);
     return this.mutate(
       actor,
       idempotencyKey,
@@ -489,6 +497,7 @@ export class PosCatalogService {
           );
         }
         this.assertProductMode(input, category.requiresBatch);
+        await this.assertUniqueActiveBatchProduct(transaction, input);
         const product = await transaction.product.create({
           data: this.productCreateData(input),
           include: productInclude,
@@ -564,7 +573,13 @@ export class PosCatalogService {
         }
         const merged = this.mergeProduct(current, input);
         this.assertPriceInRange(merged.unit_price, merged.tracking_mode);
+        this.assertBatchUnit(merged.tracking_mode, merged.unit);
         this.assertProductMode(merged, category.requiresBatch);
+        await this.assertUniqueActiveBatchProduct(
+          transaction,
+          merged,
+          productId,
+        );
         const updated = await transaction.product.update({
           where: { id: productId },
           data: this.productCreateData(
@@ -643,10 +658,12 @@ export class PosCatalogService {
       orderBy: [{ name: "asc" }, { id: "asc" }],
       include: productInclude,
     });
+    // Oldest entry is served first; batch creation time and id break ties.
     const batchRows = await this.prisma.$queryRaw<CatalogBatchRow[]>`
       SELECT
         "batch"."id" AS batch_id,
         "batch"."batch_code" AS batch_code,
+        "receipt"."entry_date" AS entry_date,
         "batch"."sale_readiness" AS sale_readiness,
         "species"."species_name" AS species_name,
         "receipt"."fish_size" AS fish_size,
@@ -659,7 +676,7 @@ export class PosCatalogService {
       WHERE "batch"."status" = 'active'
         AND "batch"."sale_readiness" = 'SIAP_JUAL'
         AND "calculate_batch_stock"("batch"."id") > 0
-      ORDER BY "batch"."created_at" DESC, "batch"."id" DESC
+      ORDER BY "receipt"."entry_date" ASC, "batch"."created_at" ASC, "batch"."id" ASC
     `;
     const items = products.map((product) => {
       if (product.trackingMode === "BATCH_TRACKED") {
@@ -894,6 +911,66 @@ export class PosCatalogService {
     }
   }
 
+  private assertBatchUnit(
+    trackingMode: "BATCH_TRACKED" | "NON_BATCH",
+    unit: string,
+  ): void {
+    // Batch-tracked quantities are always measured as individual fish.
+    if (trackingMode === "BATCH_TRACKED" && unit.trim().toLowerCase() !== "ekor") {
+      throw new ApiException(
+        HttpStatus.BAD_REQUEST,
+        "INVALID_PAYLOAD",
+        'Satuan produk BATCH_TRACKED harus "ekor".',
+      );
+    }
+  }
+
+  private async assertUniqueActiveBatchProduct(
+    transaction: Prisma.TransactionClient,
+    product: Pick<
+      CreateProductInput,
+      "tracking_mode" | "species" | "size_label" | "is_active"
+    >,
+    excludeProductId?: string,
+  ): Promise<void> {
+    if (
+      product.tracking_mode !== "BATCH_TRACKED" ||
+      product.is_active === false
+    ) {
+      return;
+    }
+    const species = product.species?.trim();
+    const size = product.size_label?.trim();
+    if (!species || !size) return;
+
+    // Serialize writes for one active species/size key before checking duplicates.
+    const lockKey = JSON.stringify([species.toLowerCase(), size.toLowerCase()]);
+    await transaction.$queryRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+    `;
+    const exclusion = excludeProductId
+      ? Prisma.sql`AND "id" <> ${excludeProductId}::uuid`
+      : Prisma.empty;
+    const [duplicate] = await transaction.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`
+        SELECT "id" FROM "products"
+        WHERE "tracking_mode" = 'BATCH_TRACKED'
+          AND "is_active" = true
+          AND LOWER(TRIM("species")) = LOWER(TRIM(${species}))
+          AND LOWER(TRIM("size_label")) = LOWER(TRIM(${size}))
+          ${exclusion}
+        LIMIT 1
+      `,
+    );
+    if (duplicate) {
+      throw new ApiException(
+        HttpStatus.CONFLICT,
+        "PRODUCT_ALREADY_EXISTS",
+        "Produk batch aktif untuk spesies dan ukuran ini sudah tersedia.",
+      );
+    }
+  }
+
   private assertPriceInRange(
     price: number,
     trackingMode: "BATCH_TRACKED" | "NON_BATCH",
@@ -929,7 +1006,10 @@ export class PosCatalogService {
       ...(includeVariantLabel
         ? { variantLabel: input.variant_label?.trim() || null }
         : {}),
-      unit: input.unit,
+      unit:
+        input.tracking_mode === "BATCH_TRACKED"
+          ? input.unit.trim().toLowerCase()
+          : input.unit,
       unitPrice: new Prisma.Decimal(input.unit_price.toString()),
       stockQuantity:
         input.stock_quantity === null

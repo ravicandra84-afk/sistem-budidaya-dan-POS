@@ -92,6 +92,29 @@ type SaleWithRelations = Prisma.FishSaleGetPayload<{
 type ProductWithCategory = Prisma.ProductGetPayload<{
   include: typeof productInclude;
 }>;
+type MultiProductSaleInput = {
+  items: Array<{
+    product_id: string;
+    expected_unit_price: number;
+    batch_allocations?: Array<{ batch_id: string; quantity: number }>;
+    quantity?: number;
+  }>;
+  payment_method: "cash" | "transfer";
+  cash_received?: number;
+  transfer_confirmed?: true;
+};
+type LegacySaleInput = {
+  batch_id?: string | null | undefined;
+  batch_allocations?:
+    | Array<{ batch_id: string; quantity: number }>
+    | undefined;
+  product_id?: string | undefined;
+  quantity: number;
+  expected_unit_price: number;
+  payment_method: "cash" | "transfer";
+  cash_received?: number | undefined;
+  transfer_confirmed?: true | undefined;
+};
 
 type PosBatchRow = {
   batch_id: string;
@@ -147,6 +170,14 @@ function normalizeSaleMatchValue(value: string | null): string {
     .replace(/\s+/g, " ")
     .toLowerCase()
     .replace(/\s*-\s*/g, "-");
+}
+
+function roundSaleAmount(quantity: number, unitPrice: number): number {
+  // Match PostgreSQL ROUND(quantity * unit_price, 2) without binary float drift.
+  return new Prisma.Decimal(quantity.toString())
+    .mul(new Prisma.Decimal(unitPrice.toString()))
+    .toDecimalPlaces(2)
+    .toNumber();
 }
 
 @Injectable()
@@ -207,6 +238,17 @@ export class PosService {
           `;
 
           if (!idempotencyRow) throw new ExistingIdempotencyKeyError();
+
+          if ("items" in input) {
+            // Cart rows share the existing transaction and idempotency record.
+            return this.createMultiProductSale(
+              transaction,
+              actor,
+              input as MultiProductSaleInput,
+              request,
+              idempotencyRow.id,
+            );
+          }
 
           let batch: LockedBatch | undefined;
           let productId = input.product_id ?? null;
@@ -564,10 +606,410 @@ export class PosService {
     }
   }
 
+  private async createMultiProductSale(
+    transaction: Prisma.TransactionClient,
+    actor: AuthenticatedUser,
+    input: MultiProductSaleInput,
+    request: RequestWithId,
+    idempotencyRowId: string,
+  ): Promise<CachedResponse> {
+    const productIds = [...new Set(input.items.map((item) => item.product_id))].sort();
+    // Lock every product in one stable order before inspecting stock or inserting sales.
+    const products = await transaction.$queryRaw<LockedProduct[]>(Prisma.sql`
+      SELECT "product"."id", "product"."sku", "product"."name",
+             "product"."tracking_mode", "product"."species",
+             "product"."size_label", "product"."variant_label",
+             "product"."unit", "product"."unit_price",
+             "product"."stock_quantity", "product"."is_active",
+             "category"."is_active" AS category_is_active
+      FROM "products" AS "product"
+      INNER JOIN "product_categories" AS "category"
+        ON "category"."id" = "product"."category_id"
+      WHERE "product"."id" IN (${Prisma.join(
+        productIds.map((productId) => Prisma.sql`${productId}::uuid`),
+      )})
+      ORDER BY "product"."id" ASC
+      FOR UPDATE OF "product"
+    `);
+    const productById = new Map(products.map((product) => [product.id, product]));
+    if (productById.size !== productIds.length) {
+      throw new ApiException(
+        HttpStatus.NOT_FOUND,
+        "PRODUCT_NOT_FOUND",
+        "Satu atau lebih produk tidak ditemukan.",
+      );
+    }
+
+    const requestedByBatch = new Map<string, number>();
+    const productByBatch = new Map<string, string>();
+    const requestedByProduct = new Map<string, Prisma.Decimal>();
+    for (const item of input.items) {
+      const product = productById.get(item.product_id)!;
+      if (!product.is_active || !product.category_is_active) {
+        throw new ApiException(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          "PRODUCT_NOT_ACTIVE",
+          "Produk atau kategori sudah tidak aktif.",
+        );
+      }
+      const currentPrice = new Prisma.Decimal(product.unit_price);
+      if (!currentPrice.equals(item.expected_unit_price.toString())) {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          "PRICE_MISMATCH",
+          "Harga produk berubah sejak katalog dimuat.",
+          {
+            expected_unit_price: item.expected_unit_price,
+            current_unit_price: currentPrice.toNumber(),
+          },
+        );
+      }
+
+      if (product.tracking_mode === "BATCH_TRACKED") {
+        if (
+          item.batch_allocations === undefined ||
+          item.quantity !== undefined ||
+          product.unit.trim().toLowerCase() !== "ekor"
+        ) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "INVALID_PAYLOAD",
+            "Produk BATCH_TRACKED memerlukan alokasi batch dan satuan ekor.",
+          );
+        }
+        for (const allocation of item.batch_allocations) {
+          const previousProduct = productByBatch.get(allocation.batch_id);
+          if (previousProduct && previousProduct !== product.id) {
+            throw new ApiException(
+              HttpStatus.BAD_REQUEST,
+              "INVALID_PAYLOAD",
+              "Satu batch tidak dapat dialokasikan ke lebih dari satu produk dalam cart.",
+            );
+          }
+          productByBatch.set(allocation.batch_id, product.id);
+          requestedByBatch.set(
+            allocation.batch_id,
+            (requestedByBatch.get(allocation.batch_id) ?? 0) +
+              allocation.quantity,
+          );
+        }
+      } else {
+        if (item.batch_allocations !== undefined || item.quantity === undefined) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "INVALID_PAYLOAD",
+            "Produk NON_BATCH memerlukan quantity dan tidak menerima alokasi batch.",
+          );
+        }
+        const quantity = new Prisma.Decimal(item.quantity.toString());
+        requestedByProduct.set(
+          product.id,
+          (requestedByProduct.get(product.id) ?? new Prisma.Decimal(0)).plus(
+            quantity,
+          ),
+        );
+      }
+    }
+
+    const batchIds = [...requestedByBatch.keys()].sort();
+    // Lock all allocated batches by id after products to keep a stable lock order.
+    const batches = batchIds.length
+      ? await transaction.$queryRaw<LockedSplitBatch[]>(Prisma.sql`
+          SELECT "batch"."id", "batch"."batch_code", "batch"."status",
+                 "batch"."sale_readiness", "batch"."species_id",
+                 "species"."species_name", "receipt"."fish_size",
+                 "calculate_batch_stock"("batch"."id") AS current_stock
+          FROM "batches" AS "batch"
+          INNER JOIN "fish_species" AS "species"
+            ON "species"."id" = "batch"."species_id"
+          INNER JOIN "incoming_fish" AS "receipt"
+            ON "receipt"."batch_id" = "batch"."id"
+          WHERE "batch"."id" IN (${Prisma.join(
+            batchIds.map((batchId) => Prisma.sql`${batchId}::uuid`),
+          )})
+          ORDER BY "batch"."id" ASC
+          FOR UPDATE OF "batch"
+        `)
+      : [];
+    const batchById = new Map(batches.map((batch) => [batch.id, batch]));
+    if (batchById.size !== batchIds.length) {
+      throw new ApiException(
+        HttpStatus.NOT_FOUND,
+        "BATCH_NOT_FOUND",
+        "Satu atau lebih batch alokasi tidak ditemukan.",
+      );
+    }
+    // Aggregate requests are checked before any immutable sale row is inserted.
+    for (const [batchId, requestedQuantity] of requestedByBatch) {
+      const batch = batchById.get(batchId)!;
+      const product = productById.get(productByBatch.get(batchId)!)!;
+      if (batch.status !== "active") {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          "BATCH_NOT_ACTIVE",
+          "Semua batch alokasi harus berstatus active.",
+        );
+      }
+      if (batch.sale_readiness !== "SIAP_JUAL") {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          "BATCH_NOT_READY",
+          "Semua batch alokasi harus berstatus SIAP_JUAL.",
+        );
+      }
+      if (
+        normalizeCatalogMatchValue(product.species) !==
+          normalizeCatalogMatchValue(batch.species_name) ||
+        normalizeCatalogMatchValue(product.size_label) !==
+          normalizeCatalogMatchValue(batch.fish_size)
+      ) {
+        throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_PAYLOAD",
+          "Batch tidak sesuai dengan spesies dan ukuran produk.",
+        );
+      }
+      if (BigInt(requestedQuantity) > batch.current_stock) {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          "INSUFFICIENT_STOCK",
+          "Stok batch tidak mencukupi alokasi cart.",
+          {
+            batch_id: batch.id,
+            available_quantity: Number(batch.current_stock),
+          },
+        );
+      }
+    }
+    for (const [productId, requestedQuantity] of requestedByProduct) {
+      const product = productById.get(productId)!;
+      if (
+        product.stock_quantity === null ||
+        requestedQuantity.greaterThan(product.stock_quantity)
+      ) {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          "INSUFFICIENT_STOCK",
+          "Stok produk NON_BATCH tidak mencukupi cart.",
+          { available_quantity: product.stock_quantity?.toNumber() ?? 0 },
+        );
+      }
+    }
+
+    const cartItems = input.items.map((item) => {
+      const product = productById.get(item.product_id)!;
+      const allocations = (item.batch_allocations ?? []).map((allocation) => {
+        const batch = batchById.get(allocation.batch_id)!;
+        return {
+          batch_id: batch.id,
+          batch_code: batch.batch_code,
+          quantity: allocation.quantity,
+        };
+      });
+      const quantity =
+        item.quantity ??
+        allocations.reduce((total, allocation) => total + allocation.quantity, 0);
+      const unitPrice = new Prisma.Decimal(product.unit_price).toNumber();
+      const productName =
+        nameWithVariant(product.name, product.variant_label) ?? product.name;
+      const speciesName =
+        nameWithVariant(product.species, product.variant_label) ?? productName;
+      return {
+        product_id: product.id,
+        product_sku: product.sku,
+        product_name: productName,
+        species_name: speciesName,
+        size_label: product.size_label ?? product.variant_label,
+        unit: product.unit,
+        tracking_mode: product.tracking_mode,
+        quantity,
+        unit_price: unitPrice,
+        subtotal: roundSaleAmount(quantity, unitPrice),
+        batch_allocations: allocations,
+      };
+    });
+    const grandTotalNumber = cartItems.reduce(
+      (total, item) => total + item.subtotal,
+      0,
+    );
+    if (grandTotalNumber > 999_999_999_999.99) {
+      throw new ApiException(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "INVALID_PAYLOAD",
+        "Total pembayaran melebihi kapasitas kolom total_price.",
+      );
+    }
+    const grandTotal = new Prisma.Decimal(grandTotalNumber.toFixed(2));
+    const cashReceived =
+      input.payment_method === "cash"
+        ? new Prisma.Decimal(input.cash_received!.toString())
+        : null;
+    if (cashReceived !== null && cashReceived.lessThan(grandTotal)) {
+      throw new ApiException(
+        HttpStatus.BAD_REQUEST,
+        "INVALID_PAYLOAD",
+        "Uang diterima tidak boleh kurang dari total pembayaran.",
+      );
+    }
+    const changeAmount =
+      cashReceived === null
+        ? null
+        : cashReceived.minus(grandTotal).toDecimalPlaces(2);
+
+    const saleRows: Array<{
+      item: (typeof cartItems)[number];
+      batch: LockedSplitBatch | null;
+      quantity: number;
+    }> = [];
+    for (const item of cartItems) {
+      if (item.tracking_mode === "BATCH_TRACKED") {
+        for (const allocation of item.batch_allocations) {
+          saleRows.push({
+            item,
+            batch: batchById.get(allocation.batch_id)!,
+            quantity: allocation.quantity,
+          });
+        }
+      } else {
+        saleRows.push({ item, batch: null, quantity: item.quantity });
+      }
+    }
+    const saleDate = currentJakartaDate();
+    await transaction.$executeRaw`
+      INSERT INTO "sale_daily_sequences" ("sale_date", "last_number")
+      VALUES (${saleDate}::date, 0)
+      ON CONFLICT ("sale_date") DO NOTHING
+    `;
+    const [sequence] = await transaction.$queryRaw<SaleSequence[]>`
+      UPDATE "sale_daily_sequences"
+      SET "last_number" = "last_number" + ${BigInt(saleRows.length)}
+      WHERE "sale_date" = ${saleDate}::date
+      RETURNING "last_number"
+    `;
+    if (!sequence) {
+      throw new ApiException(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "INTERNAL_SERVER_ERROR",
+        "Nomor penjualan tidak dapat dialokasikan.",
+      );
+    }
+
+    const checkoutGroupId = randomUUID();
+    // Database triggers decrement non-batch stock and transition batch status per row.
+    const firstNumber = sequence.last_number - BigInt(saleRows.length) + 1n;
+    const createdRows: Array<{ saleCode: string; createdAt: Date }> = [];
+    for (const [index, row] of saleRows.entries()) {
+      const product = productById.get(row.item.product_id)!;
+      const unitPrice = new Prisma.Decimal(product.unit_price);
+      const totalPrice = new Prisma.Decimal(
+        roundSaleAmount(row.quantity, unitPrice.toNumber()).toFixed(2),
+      );
+      const rowChange =
+        changeAmount === null
+          ? null
+          : index === 0
+            ? changeAmount
+            : new Prisma.Decimal(0);
+      const rowCashReceived =
+        cashReceived === null ? null : totalPrice.plus(rowChange ?? 0);
+      const saleId = index === 0 ? checkoutGroupId : randomUUID();
+      const saleNumber = firstNumber + BigInt(index);
+      const saleCode = `PFI-SAL-${saleDate.replaceAll("-", "")}-${saleNumber.toString().padStart(3, "0")}`;
+      const sale = await transaction.fishSale.create({
+        data: {
+          id: saleId,
+          saleCode,
+          batchId: row.batch?.id ?? null,
+          productId: product.id,
+          checkoutGroupId,
+          quantity: new Prisma.Decimal(row.quantity.toString()),
+          unitPrice,
+          totalPrice,
+          paymentMethod: input.payment_method,
+          cashReceived: rowCashReceived,
+          changeAmount: rowChange,
+          createdBy: actor.id,
+        },
+      });
+      createdRows.push({ saleCode, createdAt: sale.createdAt });
+      await transaction.auditLog.create({
+        data: {
+          requestId: request.requestId,
+          actorId: actor.id,
+          action: "CREATE_SALE",
+          entityType: "fish_sales",
+          entityId: sale.id,
+          ipAddress: request.socket.remoteAddress?.slice(0, 45) ?? null,
+        },
+      });
+    }
+
+    const firstItem = cartItems[0]!;
+    const createdAt = createdRows[0]!.createdAt;
+    const response: CachedResponse = {
+      status: "success",
+      message: "Penjualan berhasil dicatat.",
+      data: {
+        sale: {
+          id: checkoutGroupId,
+          checkout_group_id: checkoutGroupId,
+          sale_code: createdRows[0]!.saleCode,
+          items: cartItems,
+          product_id: firstItem.product_id,
+          product_sku: firstItem.product_sku,
+          product_name: firstItem.product_name,
+          species_name: firstItem.species_name,
+          size_label: firstItem.size_label,
+          unit: firstItem.unit,
+          quantity: firstItem.quantity,
+          unit_price: firstItem.unit_price,
+          total_price: grandTotal.toNumber(),
+          grand_total: grandTotal.toNumber(),
+          total_amount: grandTotal.toNumber(),
+          payment_method: input.payment_method,
+          cash_received: cashReceived?.toNumber() ?? null,
+          change_amount: changeAmount?.toNumber() ?? null,
+          change_due: changeAmount?.toNumber() ?? null,
+          created_by: actor.id,
+          cashier_name: actor.name,
+          created_at: createdAt.toISOString(),
+          status: "active",
+        },
+        receipt: {
+          ...this.mapReceipt({
+            createdAt,
+            batchSpeciesName: firstItem.species_name,
+            batchFishSize: firstItem.size_label,
+            productName: firstItem.product_name,
+            productSku: firstItem.product_sku,
+            productUnit: firstItem.unit,
+            quantity: firstItem.quantity,
+            unitPrice: firstItem.unit_price,
+            totalPrice: grandTotal,
+            paymentMethod: input.payment_method,
+            cashierName: actor.name,
+          }),
+          checkout_group_id: checkoutGroupId,
+          total_price: grandTotal.toNumber(),
+          grand_total: grandTotal.toNumber(),
+          items: cartItems,
+        },
+      },
+    };
+    await transaction.$executeRaw`
+      UPDATE "idempotency_keys"
+      SET "status" = 'completed', "response_status" = 201,
+          "response_body" = ${JSON.stringify(response)}::jsonb,
+          "completed_at" = CURRENT_TIMESTAMP
+      WHERE "id" = ${idempotencyRowId}::uuid
+    `;
+    return response;
+  }
+
   private async createSplitBatchSale(
     transaction: Prisma.TransactionClient,
     actor: AuthenticatedUser,
-    input: CreateSaleInput,
+    input: LegacySaleInput,
     request: RequestWithId,
     product: LockedProduct,
     idempotencyRowId: string,
@@ -690,7 +1132,7 @@ export class PosService {
     }
     const cashReceived =
       input.payment_method === "cash"
-        ? new Prisma.Decimal(input.cash_received.toString())
+        ? new Prisma.Decimal(input.cash_received!.toString())
         : null;
     if (cashReceived !== null && cashReceived.lessThan(totalPrice)) {
       throw new ApiException(
@@ -1002,35 +1444,57 @@ export class PosService {
       );
     }
 
+    const groupedItems = group?.checkout_group_id
+      ? this.mapGroupedSaleItems(sales)
+      : null;
+    const firstItem = groupedItems?.[0];
+    const totalPrice = sales.reduce(
+      (total, item) => total.plus(item.totalPrice),
+      new Prisma.Decimal(0),
+    );
+
     return {
       status: "success" as const,
       message: "Data struk berhasil dimuat.",
       data: {
         ...this.mapReceipt({
           createdAt: primarySale.createdAt,
-          batchSpeciesName: nameWithVariant(
-            primarySale.batch?.species.speciesName ?? null,
-            primarySale.product?.variantLabel ?? null,
-          ),
-          batchFishSize: primarySale.batch?.incomingFish?.fishSize ?? null,
-          productName: nameWithVariant(
-            primarySale.product?.name ?? null,
-            primarySale.product?.variantLabel ?? null,
-          ),
-          productSku: primarySale.product?.sku ?? null,
-          productUnit: primarySale.product?.unit ?? null,
-          quantity: sales.reduce(
-            (total, item) => total.plus(item.quantity),
-            new Prisma.Decimal(0),
-          ),
-          unitPrice: primarySale.unitPrice,
-          totalPrice: sales.reduce(
-            (total, item) => total.plus(item.totalPrice),
-            new Prisma.Decimal(0),
-          ),
+          batchSpeciesName:
+            firstItem?.species_name ??
+            nameWithVariant(
+              primarySale.batch?.species.speciesName ?? null,
+              primarySale.product?.variantLabel ?? null,
+            ),
+          batchFishSize:
+            firstItem?.size_label ??
+            primarySale.batch?.incomingFish?.fishSize ?? null,
+          productName:
+            firstItem?.product_name ??
+            nameWithVariant(
+              primarySale.product?.name ?? null,
+              primarySale.product?.variantLabel ?? null,
+            ),
+          productSku: firstItem?.product_sku ?? primarySale.product?.sku ?? null,
+          productUnit: firstItem?.unit ?? primarySale.product?.unit ?? null,
+          quantity:
+            firstItem?.quantity ??
+            sales.reduce(
+              (total, item) => total.plus(item.quantity),
+              new Prisma.Decimal(0),
+            ),
+          unitPrice: firstItem?.unit_price ?? primarySale.unitPrice,
+          totalPrice,
           paymentMethod: primarySale.paymentMethod,
           cashierName: primarySale.creator.name,
         }),
+        ...(groupedItems
+          ? {
+              checkout_group_id: group!.checkout_group_id,
+              total_price: totalPrice.toNumber(),
+              grand_total: totalPrice.toNumber(),
+              items: groupedItems,
+            }
+          : {}),
       },
       meta: { request_id: requestId },
     };
@@ -1694,31 +2158,105 @@ export class PosService {
           (total, sale) => total.plus(sale.changeAmount!),
           new Prisma.Decimal(0),
         );
+    const items = this.mapGroupedSaleItems(sales);
+    const firstItem = items[0];
     return {
       ...this.mapSale(primary, false),
       id: checkoutGroupId,
       checkout_group_id: checkoutGroupId,
       batch_id: null,
+      product_id: firstItem?.product_id ?? primary.productId,
+      product_sku: firstItem?.product_sku ?? primary.product?.sku ?? null,
+      product_name: firstItem?.product_name ?? primary.product?.name ?? null,
+      species_name: firstItem?.species_name ?? primary.product?.name ?? null,
+      fish_size: firstItem?.size_label ?? primary.product?.sizeLabel ?? null,
+      unit: firstItem?.unit ?? primary.product?.unit ?? null,
       batch_allocations: sales.map((sale) => ({
         batch_id: sale.batchId,
         quantity: sale.quantity.toNumber(),
       })),
-      product_name: nameWithVariant(
-        primary.product?.name ?? null,
-        primary.product?.variantLabel ?? null,
-      ),
-      species_name: nameWithVariant(
-        primary.batch?.species.speciesName ?? primary.product?.name ?? null,
-        primary.product?.variantLabel ?? null,
-      ),
-      quantity: quantity.toNumber(),
+      items,
+      quantity: firstItem?.quantity ?? quantity.toNumber(),
+      unit_price: firstItem?.unit_price ?? Number(primary.unitPrice),
       total_price: totalPrice.toNumber(),
       total_amount: totalPrice.toNumber(),
+      total_payment: totalPrice.toNumber(),
+      grand_total: totalPrice.toNumber(),
       cash_received: cashReceived?.toNumber() ?? null,
       change_amount: changeAmount?.toNumber() ?? null,
       change_due: changeAmount?.toNumber() ?? null,
       status: sales.some((sale) => sale.void) ? "voided" : "active",
     };
+  }
+
+  private mapGroupedSaleItems(sales: SaleWithRelations[]) {
+    const grouped = new Map<
+      string,
+      {
+        product_id: string | null;
+        product_sku: string | null;
+        product_name: string;
+        species_name: string;
+        size_label: string | null;
+        unit: string;
+        quantity: number;
+        unit_price: number;
+        subtotal: number;
+        batch_allocations: Array<{
+          batch_id: string;
+          batch_code: string;
+          quantity: number;
+        }>;
+      }
+    >();
+    for (const sale of sales) {
+      const product = sale.product;
+      const productName =
+        nameWithVariant(product?.name ?? null, product?.variantLabel ?? null) ??
+        sale.batch?.species.speciesName ??
+        "";
+      const speciesName =
+        nameWithVariant(
+          sale.batch?.species.speciesName ?? product?.name ?? null,
+          product?.variantLabel ?? null,
+        ) ?? productName;
+      const key = `${sale.productId ?? sale.id}:${sale.unitPrice.toString()}`;
+      const existing = grouped.get(key);
+      const quantity = sale.quantity.toNumber();
+      const subtotal = sale.totalPrice.toNumber();
+      const allocation = sale.batchId
+        ? [
+            {
+              batch_id: sale.batchId,
+              batch_code: sale.batch?.batchCode ?? "",
+              quantity,
+            },
+          ]
+        : [];
+      if (existing) {
+        existing.quantity += quantity;
+        existing.subtotal += subtotal;
+        existing.batch_allocations.push(...allocation);
+      } else {
+        grouped.set(key, {
+          product_id: sale.productId,
+          product_sku: product?.sku ?? null,
+          product_name: productName,
+          species_name: speciesName,
+          size_label:
+            sale.batch?.incomingFish?.fishSize ??
+            product?.sizeLabel ??
+            product?.variantLabel ??
+            null,
+          unit: product?.unit ?? "",
+          quantity,
+          unit_price: Number(sale.unitPrice),
+          subtotal,
+          batch_allocations: allocation,
+        });
+      }
+    }
+    return [...grouped.values()];
   }
 
   private mapSale(sale: SaleWithRelations, includeBatchCode = true) {
@@ -1750,6 +2288,12 @@ export class PosService {
         product?.sizeLabel ??
         product?.unit ??
         null,
+      size_label:
+        batch?.incomingFish?.fishSize ??
+        product?.sizeLabel ??
+        product?.variantLabel ??
+        null,
+      unit: product?.unit ?? "",
       quantity: sale.quantity,
       unit_price: Number(sale.unitPrice),
       total_price: Number(sale.totalPrice),
