@@ -14,6 +14,7 @@ import {
 import { Field, Input, Select } from "@/components/ui/field";
 import { PageHeader } from "@/components/page-header";
 import { PaginationControls } from "@/components/pagination-controls";
+import type { PosReceiptItem } from "@/components/pos-receipt-print";
 import { useAuth } from "@/features/auth/auth-provider";
 import type { PaginationData } from "@/features/receiving/types";
 import { ApiClientError, apiRequest } from "@/lib/api";
@@ -21,11 +22,13 @@ import {
   formatBusinessDateTime,
   formatInteger,
   formatPosRupiah,
+  formatRupiah,
   inputDateRange,
 } from "@/lib/format";
 
 interface PosSale {
   id: string;
+  checkout_group_id?: string;
   sale_code: string;
   created_at: string;
   batch_id: string | null;
@@ -33,11 +36,33 @@ interface PosSale {
   species_name: string;
   fish_size: string | null;
   quantity: number;
+  unit?: string;
   unit_price: number;
   total_amount: number;
+  grand_total?: number;
+  items?: PosReceiptItem[];
   payment_method: "cash" | "transfer";
   created_by: { id: string; name: string };
   status: "active" | "voided";
+}
+
+function formatSaleQuantity(quantity: number): string {
+  return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(
+    quantity,
+  );
+}
+
+function batchLabels(sale: PosSale): string[] {
+  const groupedBatchCodes =
+    sale.items?.flatMap((item) =>
+      (item.batch_allocations ?? []).map((allocation) => allocation.batch_code ?? ""),
+    ) ?? [];
+  const codes = [...new Set(groupedBatchCodes.filter(Boolean))];
+  return codes.length > 0 ? codes : sale.batch_code ? [sale.batch_code] : [];
+}
+
+function saleDetailId(sale: PosSale): string {
+  return sale.checkout_group_id ?? sale.id;
 }
 
 // RBAC: sales history is available to Owner, Admin Operasional, and Kasir.
@@ -256,9 +281,9 @@ export default function PosSalesPage() {
                     <th className="px-3 py-3">Nomor penjualan</th>
                     <th className="px-3 py-3">Waktu transaksi (WIB)</th>
                     <th className="px-3 py-3">Batch</th>
-                    <th className="px-3 py-3">Spesies / ukuran</th>
-                    <th className="px-3 py-3 text-right">Jumlah</th>
-                    <th className="px-3 py-3 text-right">Harga satuan</th>
+                    <th className="px-3 py-3">Produk / item</th>
+                    <th className="px-3 py-3">Batch</th>
+                    <th className="px-3 py-3">Jumlah / harga</th>
                     <th className="px-3 py-3 text-right">Total</th>
                     <th className="px-3 py-3">Pembayaran</th>
                     <th className="px-3 py-3">Pembuat</th>
@@ -283,26 +308,47 @@ export default function PosSalesPage() {
                         {formatBusinessDateTime(sale.created_at)}
                       </td>
                       <td className="px-3 py-3.5">
-                        <span className="font-mono text-xs tabular-nums text-slate-700">
-                          {sale.batch_code}
-                        </span>
+                        {batchLabels(sale).length > 0 ? (
+                          <ul className="space-y-1">
+                            {batchLabels(sale).map((batchCode) => (
+                              <li key={batchCode} className="font-mono text-xs tabular-nums text-slate-700">
+                                {batchCode}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : <span className="text-slate-500">—</span>}
                       </td>
                       <td className="px-3 py-3.5">
-                        <p className="font-semibold text-marine">
-                          {sale.species_name}
-                        </p>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {sale.fish_size ?? "—"}
-                        </p>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums font-semibold">
-                        {formatInteger(sale.quantity)} ekor
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-slate-700">
-                        {formatPosRupiah(sale.unit_price)}
+                        {sale.items?.length ? (
+                          <ul className="space-y-2">
+                            {sale.items.map((item, itemIndex) => (
+                              <li key={`${item.product_id ?? item.product_name}-${itemIndex}`}>
+                                <p className="font-semibold text-marine">
+                                  {item.product_name ?? item.species_name ?? sale.species_name}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  {item.size_label ?? "—"} · {formatSaleQuantity(item.quantity)} {item.unit}
+                                </p>
+                                <p className="text-xs tabular-nums text-slate-600">
+                                  {formatRupiah(item.unit_price)} × {formatSaleQuantity(item.quantity)} = {formatRupiah(item.subtotal)}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <>
+                            <p className="font-semibold text-marine">{sale.species_name}</p>
+                            <p className="mt-0.5 text-xs text-slate-500">{sale.fish_size ?? "—"}</p>
+                            <p className="mt-1 text-xs tabular-nums text-slate-600">
+                              {formatSaleQuantity(sale.quantity)} {sale.unit ?? "ekor"} · {formatPosRupiah(sale.unit_price)}
+                            </p>
+                          </>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums font-bold text-marine">
-                        {formatPosRupiah(sale.total_amount)}
+                        {sale.items?.length
+                          ? formatRupiah(sale.grand_total ?? sale.total_amount)
+                          : formatPosRupiah(sale.grand_total ?? sale.total_amount)}
                       </td>
                       <td className="px-3 py-3.5">
                         {sale.payment_method === "cash" ? "Tunai" : "Transfer"}
@@ -316,7 +362,7 @@ export default function PosSalesPage() {
                       <td className="whitespace-nowrap px-3 py-3.5 text-right">
                         <Link
                           className="text-xs font-bold text-sky-hover hover:underline"
-                          href={`/pos/sales/${encodeURIComponent(sale.id)}`}
+                          href={`/pos/sales/${encodeURIComponent(saleDetailId(sale))}`}
                         >
                           Lihat Detail
                         </Link>
@@ -335,9 +381,19 @@ export default function PosSalesPage() {
                       <p className="truncate font-mono text-xs font-semibold tabular-nums text-marine">
                         {sale.sale_code}
                       </p>
-                      <p className="mt-1 truncate text-sm font-semibold text-marine">
-                        {sale.species_name} / {sale.fish_size ?? "—"}
-                      </p>
+                      {sale.items?.length ? (
+                        <ul className="mt-2 space-y-1">
+                          {sale.items.map((item, itemIndex) => (
+                            <li key={`${item.product_id ?? item.product_name}-${itemIndex}`} className="text-xs text-slate-700">
+                              {item.product_name ?? item.species_name ?? sale.species_name} · {formatSaleQuantity(item.quantity)} {item.unit} · {formatRupiah(item.subtotal)}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 truncate text-sm font-semibold text-marine">
+                          {sale.species_name} / {sale.fish_size ?? "—"}
+                        </p>
+                      )}
                     </div>
                     <SaleStatusBadge status={sale.status} />
                   </div>
@@ -346,10 +402,12 @@ export default function PosSalesPage() {
                       {formatBusinessDateTime(sale.created_at)}
                     </SaleValue>
                     <SaleValue label="Batch" mono>
-                      {sale.batch_code}
+                      {batchLabels(sale).join(", ") || "—"}
                     </SaleValue>
                     <SaleValue label="Jumlah" numeric>
-                      {formatInteger(sale.quantity)} ekor
+                      {sale.items?.length
+                        ? `${sale.items.length} baris item`
+                        : `${formatSaleQuantity(sale.quantity)} ${sale.unit ?? "ekor"}`}
                     </SaleValue>
                     <SaleValue label="Metode pembayaran">
                       {sale.payment_method === "cash" ? "Tunai" : "Transfer"}
@@ -361,12 +419,14 @@ export default function PosSalesPage() {
                       {sale.created_by.name}
                     </SaleValue>
                     <SaleValue label="Total transaksi" numeric>
-                      {formatPosRupiah(sale.total_amount)}
+                      {sale.items?.length
+                        ? formatRupiah(sale.grand_total ?? sale.total_amount)
+                        : formatPosRupiah(sale.grand_total ?? sale.total_amount)}
                     </SaleValue>
                     <div className="col-span-2 flex justify-end pt-1">
                       <Link
                         className="inline-flex min-h-11 items-center font-bold text-sky-hover"
-                        href={`/pos/sales/${encodeURIComponent(sale.id)}`}
+                        href={`/pos/sales/${encodeURIComponent(saleDetailId(sale))}`}
                       >
                         Lihat Detail
                       </Link>

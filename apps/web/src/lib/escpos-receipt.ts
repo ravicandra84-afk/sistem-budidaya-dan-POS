@@ -1,5 +1,5 @@
 import type { PosReceiptData } from "@/components/pos-receipt-print";
-import { formatInteger, formatPosRupiah } from "./format";
+import { formatInteger, formatPosRupiah, formatRupiah } from "./format";
 
 export type ReceiptPaperWidth = "58" | "80";
 
@@ -22,14 +22,57 @@ export function buildEscPosReceiptBytes(
   parts.push(`${ESC}a\x00`, `${ESC}E\x00`);
 
   appendPair(parts, "Waktu (WIB)", receipt.transaction_date_time, width);
-  appendPair(parts, "Spesies", receipt.species_name, width);
-  appendPair(parts, "Ukuran ikan", receipt.fish_size ?? "-", width);
-  appendPair(parts, "Jumlah", `${formatInteger(receipt.quantity)} ekor`, width);
-  appendPair(parts, "Harga/ekor", formatPosRupiah(receipt.unit_price), width);
+  if (receipt.items?.length) {
+    // Print every cart line while keeping the legacy scalar layout below.
+    for (const item of receipt.items) {
+      appendLine(parts, "-".repeat(width));
+      appendLines(
+        parts,
+        wrapText(
+          toPrinterAscii(
+            item.product_name ?? item.species_name ?? receipt.species_name,
+          ),
+          width,
+        ),
+      );
+      if (item.size_label || item.product_sku) {
+        appendPair(parts, "Varian", item.size_label ?? item.product_sku ?? "-", width);
+      }
+      appendPair(
+        parts,
+        "Jumlah",
+        `${formatReceiptQuantity(item.quantity)} ${item.unit}`,
+        width,
+      );
+      appendPair(parts, "Harga satuan", formatRupiah(item.unit_price), width);
+      appendPair(parts, "Subtotal", formatRupiah(item.subtotal), width);
+    }
+  } else {
+    appendPair(parts, "Spesies", receipt.species_name, width);
+    appendPair(parts, "Ukuran ikan", receipt.fish_size ?? "-", width);
+    appendPair(
+      parts,
+      "Jumlah",
+      `${formatReceiptQuantity(receipt.quantity)} ${receipt.unit || "ekor"}`,
+      width,
+    );
+    appendPair(parts, "Harga satuan", formatPosRupiah(receipt.unit_price), width);
+  }
 
   appendLine(parts, "-".repeat(width));
   parts.push(`${ESC}E\x01`);
-  appendPair(parts, "TOTAL", formatPosRupiah(receipt.total_payment), width);
+  appendPair(
+    parts,
+    "TOTAL",
+    receipt.items?.length
+      ? formatRupiah(
+          receipt.grand_total ?? receipt.total_price ?? receipt.total_payment,
+        )
+      : formatPosRupiah(
+          receipt.grand_total ?? receipt.total_price ?? receipt.total_payment,
+        ),
+    width,
+  );
   parts.push(`${ESC}E\x00`);
   appendLine(parts, "-".repeat(width));
 
@@ -44,6 +87,12 @@ export function buildEscPosReceiptBytes(
 
   return Uint8Array.from(parts.join(""), (character) =>
     character.charCodeAt(0),
+  );
+}
+
+function formatReceiptQuantity(quantity: number): string {
+  return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(
+    quantity,
   );
 }
 

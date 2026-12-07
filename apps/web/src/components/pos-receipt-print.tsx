@@ -4,13 +4,34 @@ import { Bluetooth, Printer, Usb } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { buildEscPosReceiptBytes } from "@/lib/escpos-receipt";
-import { formatPosRupiah } from "@/lib/format";
+import { formatPosRupiah, formatRupiah } from "@/lib/format";
 import {
   isWebBluetoothSupported,
   printViaWebBluetooth,
 } from "@/lib/web-bluetooth-printer";
 
+export interface PosReceiptItem {
+  product_id?: string | null;
+  product_sku?: string | null;
+  product_name?: string | null;
+  species_name?: string | null;
+  size_label?: string | null;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  batch_allocations?: Array<{
+    batch_id: string;
+    batch_code?: string;
+    quantity: number;
+  }>;
+}
+
 export interface PosReceiptData {
+  checkout_group_id?: string;
+  grand_total?: number;
+  total_price?: number;
+  items?: PosReceiptItem[];
   company_name: string;
   transaction_date_time: string;
   species_name: string;
@@ -259,21 +280,65 @@ export function PosReceiptPrint({
           label="Waktu transaksi (WIB)"
           value={receipt.transaction_date_time}
         />
-        <ReceiptLine label="Spesies / produk" value={receipt.species_name} />
-        <ReceiptLine label="Ukuran / SKU" value={receipt.fish_size ?? "—"} />
-        <ReceiptLine
-          label="Jumlah"
-          value={`${formatReceiptQuantity(receipt.quantity)} ${receipt.unit || "ekor"}`}
-          numeric
-        />
-        <ReceiptLine
-          label="Harga satuan"
-          value={formatPosRupiah(receipt.unit_price)}
-          numeric
-        />
+        {receipt.items && receipt.items.length > 0 ? (
+          <div className="pos-receipt-items py-2" aria-label="Rincian item">
+            {receipt.items.map((item, index) => (
+              <article
+                key={`${item.product_id ?? item.product_name ?? item.species_name ?? "item"}-${index}`}
+                className="border-b border-dashed border-slate-300 py-2 last:border-b-0"
+              >
+                <p className="text-sm font-bold text-slate-900">
+                  {item.product_name ?? item.species_name ?? receipt.species_name}
+                </p>
+                {item.size_label || item.product_sku ? (
+                  <p className="text-xs text-slate-600">
+                    {item.size_label ?? item.product_sku}
+                  </p>
+                ) : null}
+                <div className="mt-1 flex justify-between gap-2 text-xs tabular-nums text-slate-700">
+                  <span>
+                    {formatReceiptQuantity(item.quantity)} {item.unit}
+                    {" × "}
+                    {formatRupiah(item.unit_price)}
+                  </span>
+                  <span className="font-semibold">
+                    {formatRupiah(item.subtotal)}
+                  </span>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <>
+            <ReceiptLine label="Spesies / produk" value={receipt.species_name} />
+            <ReceiptLine label="Ukuran / SKU" value={receipt.fish_size ?? "—"} />
+            <ReceiptLine
+              label="Jumlah"
+              value={`${formatReceiptQuantity(receipt.quantity)} ${receipt.unit || "ekor"}`}
+              numeric
+            />
+            <ReceiptLine
+              label="Harga satuan"
+              value={formatPosRupiah(receipt.unit_price)}
+              numeric
+            />
+          </>
+        )}
         <ReceiptLine
           label="Total pembayaran"
-          value={formatPosRupiah(receipt.total_payment)}
+          value={
+            receipt.items?.length
+              ? formatRupiah(
+                  receipt.grand_total ??
+                    receipt.total_price ??
+                    receipt.total_payment,
+                )
+              : formatPosRupiah(
+                  receipt.grand_total ??
+                    receipt.total_price ??
+                    receipt.total_payment,
+                )
+          }
           numeric
           total
         />

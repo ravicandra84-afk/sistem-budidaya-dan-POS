@@ -2,10 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { Archive, Pencil, Plus, RefreshCw, Search } from "lucide-react";
+import {
+  createProductSchema,
+  updateProductSchema,
+  type ProductTrackingMode,
+} from "@pfi/shared";
 import { useAuth } from "@/features/auth/auth-provider";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { generateUuidV4 } from "@/lib/uuid";
-import { formatPosRupiah } from "@/lib/format";
+import { formatPosRupiah, formatRupiah } from "@/lib/format";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,8 +19,6 @@ import {
   TableSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input, Select } from "@/components/ui/field";
-
-type TrackingMode = "BATCH_TRACKED" | "NON_BATCH";
 
 interface Category {
   id: string;
@@ -31,7 +34,7 @@ interface Product {
   category_name: string;
   sku: string;
   name: string;
-  tracking_mode: TrackingMode;
+  tracking_mode: ProductTrackingMode;
   species: string | null;
   size_label: string | null;
   variant_label: string | null;
@@ -55,11 +58,11 @@ const emptyForm = {
   category_id: "",
   sku: "",
   name: "",
-  tracking_mode: "BATCH_TRACKED" as TrackingMode,
+  tracking_mode: "BATCH_TRACKED" as ProductTrackingMode,
   species: "",
   size_label: "",
   variant_label: "",
-  unit: "EKOR",
+  unit: "ekor",
   unit_price: "",
   stock_quantity: "",
 };
@@ -260,7 +263,8 @@ export function V46CatalogManager() {
       species: product.species ?? "",
       size_label: product.size_label ?? "",
       variant_label: product.variant_label ?? "",
-      unit: product.unit,
+      unit:
+        product.tracking_mode === "BATCH_TRACKED" ? "ekor" : product.unit,
       unit_price: String(product.unit_price),
       stock_quantity:
         product.stock_quantity === null ? "" : String(product.stock_quantity),
@@ -316,12 +320,22 @@ export function V46CatalogManager() {
           ? normalizeBatchSize(form.size_label)
           : null,
       variant_label: form.variant_label.trim() || null,
-      unit: form.unit.trim() || "PCS",
+      unit:
+        form.tracking_mode === "BATCH_TRACKED"
+          ? "ekor"
+          : form.unit.trim(),
       unit_price: unitPrice,
       stock_quantity:
         form.tracking_mode === "NON_BATCH" ? Number(form.stock_quantity) : null,
       is_active: true,
     };
+    const parsedProduct = editing
+      ? updateProductSchema.safeParse(payload)
+      : createProductSchema.safeParse(payload);
+    if (!parsedProduct.success) {
+      setActionError("Periksa kembali kategori, SKU, satuan, stok, dan harga.");
+      return;
+    }
 
     setSaving(true);
     setActionError("");
@@ -332,7 +346,7 @@ export function V46CatalogManager() {
           method: editing ? "PATCH" : "POST",
           token: session.accessToken,
           headers: { "Idempotency-Key": generateUuidV4() },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(parsedProduct.data),
         },
       );
       setEditing(null);
@@ -666,7 +680,9 @@ export function V46CatalogManager() {
                       : "Dari batch"}
                   </td>
                   <td className="px-4 py-3 text-right font-bold tabular-nums text-marine">
-                    {formatPosRupiah(product.unit_price)}
+                    {product.tracking_mode === "NON_BATCH"
+                      ? formatRupiah(product.unit_price)
+                      : formatPosRupiah(product.unit_price)}
                   </td>
                   {canManage ? (
                     <td className="px-4 py-3">
@@ -731,12 +747,23 @@ export function V46CatalogManager() {
                 <Select
                   id="product-mode"
                   value={form.tracking_mode}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const trackingMode = event.target.value as ProductTrackingMode;
                     setForm((value) => ({
                       ...value,
-                      tracking_mode: event.target.value as TrackingMode,
-                    }))
-                  }
+                      tracking_mode: trackingMode,
+                      unit:
+                        trackingMode === "BATCH_TRACKED"
+                          ? "ekor"
+                          : value.unit.toLowerCase() === "ekor"
+                            ? "kg"
+                            : value.unit,
+                      stock_quantity:
+                        trackingMode === "BATCH_TRACKED"
+                          ? ""
+                          : value.stock_quantity,
+                    }));
+                  }}
                 >
                   <option value="BATCH_TRACKED">Batch ikan</option>
                   <option value="NON_BATCH">Barang umum</option>
@@ -830,14 +857,23 @@ export function V46CatalogManager() {
                   />
                 </Field>
               )}
-              <Field id="product-unit" label="Satuan">
+              <Field
+                id="product-unit"
+                label="Satuan"
+                hint={
+                  form.tracking_mode === "BATCH_TRACKED"
+                    ? "Satuan batch wajib ekor."
+                    : "Contoh: kg, paket, atau pcs."
+                }
+              >
                 <Input
                   id="product-unit"
                   value={form.unit}
+                  readOnly={form.tracking_mode === "BATCH_TRACKED"}
                   onChange={(event) =>
                     setForm((value) => ({
                       ...value,
-                      unit: event.target.value.toUpperCase(),
+                      unit: event.target.value,
                     }))
                   }
                 />

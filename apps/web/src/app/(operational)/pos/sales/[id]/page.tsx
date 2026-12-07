@@ -23,16 +23,19 @@ import {
   PosReceiptPrint,
   type PosReceiptData,
 } from "@/components/pos-receipt-print";
+import type { PosReceiptItem } from "@/components/pos-receipt-print";
 import { useAuth } from "@/features/auth/auth-provider";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import {
   formatBusinessDateTime,
   formatInteger,
   formatPosRupiah,
+  formatRupiah,
 } from "@/lib/format";
 
 interface SaleDetail {
   id: string;
+  checkout_group_id?: string;
   sale_code: string;
   created_at: string;
   batch_id: string | null;
@@ -40,8 +43,11 @@ interface SaleDetail {
   species_name: string;
   fish_size: string | null;
   quantity: number;
+  unit?: string;
   unit_price: number;
   total_amount: number;
+  grand_total?: number;
+  items?: PosReceiptItem[];
   payment_method: "cash" | "transfer";
   cash_received: number | null;
   change_amount: number | null;
@@ -78,6 +84,12 @@ function errorMessage(error: unknown): string {
   return error instanceof ApiClientError
     ? error.message
     : "Data transaksi tidak dapat dimuat. Coba kembali.";
+}
+
+function formatSaleQuantity(quantity: number): string {
+  return new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(
+    quantity,
+  );
 }
 
 function SaleValue({
@@ -122,9 +134,7 @@ export default function PosSaleDetailPage() {
   const [actionError, setActionError] = useState("");
   const [receipt, setReceipt] = useState<PosReceiptData | null>(null);
   const [receiptLoading, setReceiptLoading] = useState(false);
-  const [batchSnapshot, setBatchSnapshot] = useState<BatchSnapshot | null>(
-    null,
-  );
+  const [batchSnapshots, setBatchSnapshots] = useState<BatchSnapshot[]>([]);
   const [batchError, setBatchError] = useState("");
 
   useEffect(() => {
@@ -143,6 +153,8 @@ export default function PosSaleDetailPage() {
     setLoading(true);
     setLoadError("");
     setReceipt(null);
+    setBatchSnapshots([]);
+    setBatchError("");
     apiRequest<SaleDetail>(`/pos/sales/${encodeURIComponent(saleId)}`, {
       token: session.accessToken,
     })
@@ -174,15 +186,16 @@ export default function PosSaleDetailPage() {
 
   async function refreshBatch(batchId: string) {
     if (!session) return;
-    setBatchError("");
     try {
       const response = await apiRequest<BatchSnapshot>(
         `/pos/batches/${encodeURIComponent(batchId)}`,
         { token: session.accessToken },
       );
-      setBatchSnapshot(response.data);
+      setBatchSnapshots((current) => [
+        ...current.filter((batch) => batch.batch.id !== batchId),
+        response.data,
+      ]);
     } catch (error) {
-      setBatchSnapshot(null);
       setBatchError(errorMessage(error));
     }
   }
@@ -208,7 +221,14 @@ export default function PosSaleDetailPage() {
         "Transaksi berhasil di-VOID dan status terbaru telah dimuat.",
       );
       const latestSale = await refreshSale();
-      if (latestSale?.batch_id) await refreshBatch(latestSale.batch_id);
+      const batchIds = new Set([
+        ...(latestSale?.items?.flatMap((item) =>
+          item.batch_allocations?.map((allocation) => allocation.batch_id) ?? [],
+        ) ?? []),
+        ...(latestSale?.batch_id ? [latestSale.batch_id] : []),
+      ]);
+      setBatchError("");
+      await Promise.all([...batchIds].map((batchId) => refreshBatch(batchId)));
     } catch (error) {
       if (
         error instanceof ApiClientError &&
@@ -218,7 +238,13 @@ export default function PosSaleDetailPage() {
           "Transaksi sudah lebih dahulu di-VOID. Status terbaru sedang dimuat.",
         );
         const latestSale = await refreshSale().catch(() => null);
-        if (latestSale?.batch_id) await refreshBatch(latestSale.batch_id);
+        const batchIds = new Set([
+          ...(latestSale?.items?.flatMap((item) =>
+            item.batch_allocations?.map((allocation) => allocation.batch_id) ?? [],
+          ) ?? []),
+          ...(latestSale?.batch_id ? [latestSale.batch_id] : []),
+        ]);
+        await Promise.all([...batchIds].map((batchId) => refreshBatch(batchId)));
       } else {
         setActionError(errorMessage(error));
       }
@@ -323,20 +349,55 @@ export default function PosSaleDetailPage() {
               <SaleValue label="Waktu transaksi (WIB)">
                 {formatBusinessDateTime(sale.created_at)}
               </SaleValue>
-              <SaleValue label="Kode batch" mono>
-                {sale.batch_code}
-              </SaleValue>
-              <SaleValue label="Spesies / ukuran">
-                {sale.species_name} / {sale.fish_size ?? "—"}
-              </SaleValue>
-              <SaleValue label="Jumlah ikan" numeric>
-                {formatInteger(sale.quantity)} ekor
-              </SaleValue>
-              <SaleValue label="Harga satuan snapshot" numeric>
-                {formatPosRupiah(sale.unit_price)}
-              </SaleValue>
+              {sale.items?.length ? (
+                <div className="space-y-3 border-b border-border py-3 sm:col-span-2">
+                  <h3 className="text-xs font-semibold uppercase text-slate-500">
+                    Item transaksi
+                  </h3>
+                  {sale.items.map((item, index) => (
+                    <article
+                      key={`${item.product_id ?? item.product_name}-${index}`}
+                      className="border-l-2 border-teal pl-3"
+                    >
+                      <p className="font-bold text-marine">
+                        {item.product_name ?? item.species_name ?? "Produk"}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        {item.size_label ?? "—"} · {formatSaleQuantity(item.quantity)} {item.unit}
+                      </p>
+                      {item.batch_allocations?.length ? (
+                        <ul className="mt-1 text-xs text-slate-600">
+                          {item.batch_allocations.map((allocation) => (
+                            <li key={allocation.batch_id}>
+                              {allocation.batch_code ?? allocation.batch_id}: {formatInteger(allocation.quantity)} ekor
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      <p className="mt-1 text-sm tabular-nums text-slate-700">
+                        {formatRupiah(item.unit_price)} × {formatSaleQuantity(item.quantity)} = {formatRupiah(item.subtotal)}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <SaleValue label="Kode batch" mono>{sale.batch_code}</SaleValue>
+                  <SaleValue label="Spesies / ukuran">
+                    {sale.species_name} / {sale.fish_size ?? "—"}
+                  </SaleValue>
+                  <SaleValue label="Jumlah ikan" numeric>
+                    {formatSaleQuantity(sale.quantity)} {sale.unit ?? "ekor"}
+                  </SaleValue>
+                  <SaleValue label="Harga satuan snapshot" numeric>
+                    {formatPosRupiah(sale.unit_price)}
+                  </SaleValue>
+                </>
+              )}
               <SaleValue label="Total transaksi" numeric>
-                {formatPosRupiah(sale.total_amount)}
+                {sale.items?.length
+                  ? formatRupiah(sale.grand_total ?? sale.total_amount)
+                  : formatPosRupiah(sale.grand_total ?? sale.total_amount)}
               </SaleValue>
               <SaleValue label="Metode pembayaran">
                 {sale.payment_method === "cash" ? "Tunai" : "Transfer"}
@@ -439,7 +500,7 @@ export default function PosSaleDetailPage() {
             </p>
           ) : null}
 
-          {batchSnapshot ? (
+          {batchSnapshots.length > 0 ? (
             <section
               className="border border-border bg-white px-4 py-4 sm:px-5"
               aria-labelledby="restored-stock-title"
@@ -447,17 +508,17 @@ export default function PosSaleDetailPage() {
               <h2 id="restored-stock-title" className="font-bold text-marine">
                 Stok batch terbaru
               </h2>
-              <dl className="mt-3 grid gap-3 sm:grid-cols-3">
-                <SaleValue label="Batch" mono>
-                  {batchSnapshot.batch.batch_code}
-                </SaleValue>
-                <SaleValue label="Stok tersedia" numeric>
-                  {formatInteger(batchSnapshot.batch.current_stock)} ekor
-                </SaleValue>
-                <SaleValue label="Status batch">
-                  {batchSnapshot.batch.status}
-                </SaleValue>
-              </dl>
+              <ul className="mt-3 divide-y divide-border">
+                {batchSnapshots.map((snapshot) => (
+                  <li key={snapshot.batch.id} className="grid gap-1 py-2 sm:grid-cols-3">
+                    <span className="font-mono text-xs">{snapshot.batch.batch_code}</span>
+                    <span className="text-sm tabular-nums">
+                      {formatInteger(snapshot.batch.current_stock)} ekor
+                    </span>
+                    <span className="text-sm">{snapshot.batch.status}</span>
+                  </li>
+                ))}
+              </ul>
             </section>
           ) : null}
           {batchError ? (

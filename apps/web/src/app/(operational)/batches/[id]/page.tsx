@@ -13,7 +13,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { BatchStatus } from "@pfi/shared";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import {
   EmptyState,
@@ -33,6 +33,18 @@ import { ApiClientError, apiRequest } from "@/lib/api";
 import { SaleReadinessBadge } from "@/features/pos/v46-batch-readiness";
 
 type PendingVoid = { fingerprint: string; key: string };
+interface CatalogCheckProduct {
+  id: string;
+  category_id: string;
+  tracking_mode: "BATCH_TRACKED" | "NON_BATCH";
+  species: string | null;
+  size_label: string | null;
+  is_active: boolean;
+}
+interface CatalogCheckCategory {
+  id: string;
+  is_active: boolean;
+}
 type BatchDetailItem = BatchItem & {
   batch: BatchItem["batch"] & {
     sale_readiness: "BELUM_SIAP" | "SIAP_JUAL";
@@ -47,6 +59,14 @@ type BatchDetailItem = BatchItem & {
   }>;
 };
 
+function normalizeCatalogValue(value: string | null | undefined): string {
+  return (value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/\s*-\s*/g, "-");
+}
+
 export default function BatchDetailPage() {
   const params = useParams<{ id: string }>();
   const batchId = params.id;
@@ -57,6 +77,9 @@ export default function BatchDetailPage() {
     session?.user.role === "Owner" ||
     session?.user.role === "Admin Operasional" ||
     session?.user.role === "Kepala Budidaya";
+  const canCheckCatalog =
+    session?.user.role === "Owner" ||
+    session?.user.role === "Admin Operasional";
   const dialogRef = useRef<HTMLDialogElement>(null);
   const voidAttempt = useRef<PendingVoid | null>(null);
   const [detail, setDetail] = useState<BatchDetailItem | null>(null);
@@ -69,6 +92,10 @@ export default function BatchDetailPage() {
   const [readinessNote, setReadinessNote] = useState("");
   const [readinessSaving, setReadinessSaving] = useState(false);
   const [readinessError, setReadinessError] = useState("");
+  const [matchingCatalogProduct, setMatchingCatalogProduct] = useState<
+    boolean | null
+  >(null);
+  const [catalogCheckError, setCatalogCheckError] = useState("");
 
   useEffect(() => {
     if (!session) return;
@@ -102,6 +129,87 @@ export default function BatchDetailPage() {
       active = false;
     };
   }, [batchId, isAllowed, reloadKey, router, session]);
+
+  useEffect(() => {
+    if (
+      !session ||
+      !canCheckCatalog ||
+      !detail ||
+      detail.batch.sale_readiness !== "SIAP_JUAL" ||
+      !detail.incoming_fish
+    ) {
+      setMatchingCatalogProduct(null);
+      setCatalogCheckError("");
+      return;
+    }
+    const catalogSession = session;
+    const catalogBatch = detail;
+    let active = true;
+    setMatchingCatalogProduct(null);
+    setCatalogCheckError("");
+
+    async function checkCatalog() {
+      try {
+        const [productFirst, categoryFirst] = await Promise.all([
+          apiRequest<{
+            items: CatalogCheckProduct[];
+            pagination: { totalPages: number };
+          }>("/pos/products?page=1&limit=100", {
+            token: catalogSession.accessToken,
+          }),
+          apiRequest<{
+            items: CatalogCheckCategory[];
+            pagination: { totalPages: number };
+          }>("/pos/categories?page=1&limit=100", {
+            token: catalogSession.accessToken,
+          }),
+        ]);
+        const products = [...productFirst.data.items];
+        const categories = [...categoryFirst.data.items];
+        for (let page = 2; page <= productFirst.data.pagination.totalPages; page++) {
+          const response = await apiRequest<{ items: CatalogCheckProduct[] }>(
+            `/pos/products?page=${page}&limit=100`,
+            { token: catalogSession.accessToken },
+          );
+          products.push(...response.data.items);
+        }
+        for (let page = 2; page <= categoryFirst.data.pagination.totalPages; page++) {
+          const response = await apiRequest<{ items: CatalogCheckCategory[] }>(
+            `/pos/categories?page=${page}&limit=100`,
+            { token: catalogSession.accessToken },
+          );
+          categories.push(...response.data.items);
+        }
+        const activeCategoryIds = new Set(
+          categories.filter((category) => category.is_active).map((category) => category.id),
+        );
+        const matches = products.some(
+          (product) =>
+            product.is_active &&
+            activeCategoryIds.has(product.category_id) &&
+            product.tracking_mode === "BATCH_TRACKED" &&
+            normalizeCatalogValue(product.species) ===
+              normalizeCatalogValue(catalogBatch.species.species_name) &&
+            normalizeCatalogValue(product.size_label) ===
+              normalizeCatalogValue(catalogBatch.incoming_fish!.fish_size),
+        );
+        if (active) setMatchingCatalogProduct(matches);
+      } catch (caught) {
+        if (active) {
+          setCatalogCheckError(
+            caught instanceof ApiClientError
+              ? caught.message
+              : "Katalog produk belum dapat diperiksa.",
+          );
+        }
+      }
+    }
+
+    void checkCatalog();
+    return () => {
+      active = false;
+    };
+  }, [canCheckCatalog, detail, session]);
 
   const canChangeReadiness =
     (session?.user.role === "Owner" ||
@@ -274,6 +382,26 @@ export default function BatchDetailPage() {
           </span>
         </DetailValue>
       </section>
+
+      {canCheckCatalog && matchingCatalogProduct === false ? (
+        <section
+          className="mt-5 flex flex-col gap-3 border-l-4 border-warning bg-[#fff7ed] px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
+          role="status"
+        >
+          <p className="text-sm text-[#7c4700]">
+            Batch ini SIAP_JUAL, tetapi belum ada produk BATCH_TRACKED aktif
+            dengan spesies dan ukuran yang cocok di katalog.
+          </p>
+          <ButtonLink href="/pos/prices" variant="secondary">
+            Buka daftar harga
+          </ButtonLink>
+        </section>
+      ) : null}
+      {canCheckCatalog && catalogCheckError ? (
+        <p className="mt-3 text-sm text-slate-600" role="status">
+          Status katalog belum dapat diperiksa. {catalogCheckError}
+        </p>
+      ) : null}
 
       {canChangeReadiness ? (
         <section className="mt-6 border-y border-border bg-white px-4 py-4 sm:px-5">

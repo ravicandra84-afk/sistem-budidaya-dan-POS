@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Plus, RefreshCw } from "lucide-react";
-import { batchListQuerySchema } from "@pfi/shared";
-import { Button, ButtonLink } from "@/components/ui/button";
+import { FISH_SIZES, batchListQuerySchema, receiveFishSchema } from "@pfi/shared";
+import { Button } from "@/components/ui/button";
 import {
   EmptyState,
   ErrorState,
@@ -16,11 +16,48 @@ import { PageHeader } from "@/components/page-header";
 import { PaginationControls } from "@/components/pagination-controls";
 import { StatusBadge } from "@/components/ui/badge";
 import { useAuth } from "@/features/auth/auth-provider";
-import type { BatchItem, PaginationData } from "@/features/receiving/types";
+import type {
+  BatchItem,
+  PaginationData,
+  SpeciesItem,
+} from "@/features/receiving/types";
 import { SaleReadinessBadge } from "@/features/pos/v46-batch-readiness";
 import { ApiClientError, apiRequest } from "@/lib/api";
-import { formatBusinessDate, formatInteger, formatRupiah } from "@/lib/format";
+import {
+  formatBusinessDate,
+  formatInteger,
+  formatRupiah,
+  todayJakarta,
+} from "@/lib/format";
 import { generateUuidV4 } from "@/lib/uuid";
+
+type ReceivingValues = {
+  species_id: string;
+  entry_date: string;
+  quantity: string;
+  purchase_capital: string;
+  shipping_capital: string;
+  weight_sample_per_500: string;
+  fish_size: string;
+};
+
+type ReceivingAttempt = { fingerprint: string; key: string };
+
+function emptyReceivingValues(): ReceivingValues {
+  return {
+    species_id: "",
+    entry_date: todayJakarta(),
+    quantity: "",
+    purchase_capital: "",
+    shipping_capital: "",
+    weight_sample_per_500: "",
+    fish_size: "",
+  };
+}
+
+function normalizeDecimalInput(value: string): string {
+  return value.trim().replace(",", ".");
+}
 
 export default function BatchesPage() {
   const { session } = useAuth();
@@ -39,6 +76,16 @@ export default function BatchesPage() {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [receivingOpen, setReceivingOpen] = useState(false);
+  const [receivingValues, setReceivingValues] =
+    useState<ReceivingValues>(emptyReceivingValues);
+  const [species, setSpecies] = useState<SpeciesItem[]>([]);
+  const [speciesLoading, setSpeciesLoading] = useState(false);
+  const [speciesError, setSpeciesError] = useState("");
+  const [speciesReload, setSpeciesReload] = useState(0);
+  const [receivingError, setReceivingError] = useState("");
+  const [receivingSaving, setReceivingSaving] = useState(false);
+  const receivingAttempt = useRef<ReceivingAttempt | null>(null);
   const canCreate =
     session?.user.role === "Owner" ||
     session?.user.role === "Admin Operasional" ||
@@ -104,6 +151,97 @@ export default function BatchesPage() {
     };
   }, [isAllowed, limit, page, reload, router, session, status]);
 
+  useEffect(() => {
+    if (!receivingOpen || !session) return;
+    let active = true;
+    setSpeciesLoading(true);
+    setSpeciesError("");
+    apiRequest<SpeciesItem[]>("/fish-species", { token: session.accessToken })
+      .then((response) => {
+        if (active) setSpecies(response.data);
+      })
+      .catch((caught: unknown) => {
+        if (active) {
+          setSpeciesError(
+            caught instanceof ApiClientError
+              ? caught.message
+              : "Daftar spesies tidak dapat dimuat.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setSpeciesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [receivingOpen, session, speciesReload]);
+
+  function openReceiving() {
+    receivingAttempt.current = null;
+    setReceivingValues(emptyReceivingValues());
+    setReceivingError("");
+    setReceivingOpen(true);
+  }
+
+  function closeReceiving() {
+    if (receivingSaving) return;
+    receivingAttempt.current = null;
+    setReceivingOpen(false);
+    setReceivingError("");
+  }
+
+  async function submitReceiving(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || receivingSaving) return;
+    const parsed = receiveFishSchema.safeParse({
+      species_id: receivingValues.species_id,
+      entry_date: receivingValues.entry_date,
+      quantity: Number(receivingValues.quantity),
+      purchase_capital: normalizeDecimalInput(receivingValues.purchase_capital),
+      shipping_capital: normalizeDecimalInput(receivingValues.shipping_capital),
+      weight_sample_per_500: receivingValues.weight_sample_per_500
+        ? normalizeDecimalInput(receivingValues.weight_sample_per_500)
+        : undefined,
+      fish_size: receivingValues.fish_size,
+    });
+    if (!parsed.success) {
+      setReceivingError(
+        "Periksa kembali tanggal, jumlah, modal, sampel berat, dan ukuran ikan.",
+      );
+      return;
+    }
+
+    const fingerprint = JSON.stringify(parsed.data);
+    // Keep retries idempotent while the submitted form payload is unchanged.
+    if (!receivingAttempt.current || receivingAttempt.current.fingerprint !== fingerprint) {
+      receivingAttempt.current = { fingerprint, key: generateUuidV4() };
+    }
+
+    setReceivingSaving(true);
+    setReceivingError("");
+    try {
+      await apiRequest("/fish-entries", {
+        method: "POST",
+        token: session.accessToken,
+        headers: { "Idempotency-Key": receivingAttempt.current.key },
+        body: JSON.stringify(parsed.data),
+      });
+      receivingAttempt.current = null;
+      setReceivingOpen(false);
+      setReceivingValues(emptyReceivingValues());
+      setReload((value) => value + 1);
+    } catch (caught) {
+      setReceivingError(
+        caught instanceof ApiClientError
+          ? caught.message
+          : "Penerimaan belum dapat dipastikan tersimpan. Periksa koneksi lalu coba lagi.",
+      );
+    } finally {
+      setReceivingSaving(false);
+    }
+  }
+
   async function openReadiness(batch: BatchItem) {
     if (!session || !isAllowed) return;
     setActionError("");
@@ -158,10 +296,10 @@ export default function BatchesPage() {
         description="Telusuri penerimaan ikan, stok, status batch, dan kesiapan jual."
         action={
           canCreate ? (
-            <ButtonLink href="/batches/new">
+            <Button type="button" onClick={openReceiving}>
               <Plus className="size-4" aria-hidden="true" />
               Penerimaan baru
-            </ButtonLink>
+            </Button>
           ) : null
         }
       />
@@ -369,6 +507,187 @@ export default function BatchesPage() {
               </Button>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {receivingOpen ? (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-marine/40 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeReceiving();
+          }}
+        >
+          <section
+            className="my-4 max-h-[calc(100vh-2rem)] w-full max-w-3xl overflow-y-auto border border-border bg-white p-5 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="receiving-modal-title"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
+              <div>
+                <h2 id="receiving-modal-title" className="text-lg font-bold text-marine">
+                  Penerimaan ikan baru
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Data penerimaan akan membuat satu batch baru.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={closeReceiving}
+                disabled={receivingSaving}
+              >
+                Tutup
+              </Button>
+            </div>
+
+            {speciesError ? (
+              <ErrorState
+                message={speciesError}
+                onRetry={() => setSpeciesReload((value) => value + 1)}
+              />
+            ) : null}
+            <form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={submitReceiving}>
+              <Field id="receiving-species" label="Spesies ikan" required>
+                <Select
+                  id="receiving-species"
+                  value={receivingValues.species_id}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      species_id: event.target.value,
+                    }))
+                  }
+                  required
+                  disabled={speciesLoading || Boolean(speciesError)}
+                >
+                  <option value="">{speciesLoading ? "Memuat spesies…" : "Pilih spesies"}</option>
+                  {species.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.species_name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field id="receiving-size" label="Ukuran ikan" required>
+                <Select
+                  id="receiving-size"
+                  value={receivingValues.fish_size}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      fish_size: event.target.value,
+                    }))
+                  }
+                  required
+                >
+                  <option value="">Pilih ukuran</option>
+                  {FISH_SIZES.map((size) => (
+                    <option key={size} value={size}>{size}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field id="receiving-date" label="Tanggal penerimaan" required>
+                <Input
+                  id="receiving-date"
+                  type="date"
+                  max={todayJakarta()}
+                  value={receivingValues.entry_date}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      entry_date: event.target.value,
+                    }))
+                  }
+                  required
+                />
+              </Field>
+              <Field id="receiving-quantity" label="Jumlah ikan (ekor)" required>
+                <Input
+                  id="receiving-quantity"
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={1_000_000}
+                  step={1}
+                  value={receivingValues.quantity}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      quantity: event.target.value,
+                    }))
+                  }
+                  required
+                />
+              </Field>
+              <Field id="receiving-purchase-capital" label="Modal pembelian (Rp)" required>
+                <Input
+                  id="receiving-purchase-capital"
+                  inputMode="decimal"
+                  value={receivingValues.purchase_capital}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      purchase_capital: event.target.value,
+                    }))
+                  }
+                  required
+                />
+              </Field>
+              <Field id="receiving-shipping-capital" label="Modal pengiriman (Rp)" required>
+                <Input
+                  id="receiving-shipping-capital"
+                  inputMode="decimal"
+                  value={receivingValues.shipping_capital}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      shipping_capital: event.target.value,
+                    }))
+                  }
+                  required
+                />
+              </Field>
+              <Field
+                id="receiving-weight-sample"
+                label="Sampel berat per 500 ekor (gram)"
+                hint="Opsional."
+              >
+                <Input
+                  id="receiving-weight-sample"
+                  inputMode="decimal"
+                  value={receivingValues.weight_sample_per_500}
+                  onChange={(event) =>
+                    setReceivingValues((current) => ({
+                      ...current,
+                      weight_sample_per_500: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+
+              {receivingError ? (
+                <p className="sm:col-span-2 text-sm text-danger" role="alert">
+                  {receivingError}
+                </p>
+              ) : null}
+              <div className="sm:col-span-2 flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:justify-end">
+                <Button
+                  variant="secondary"
+                  type="button"
+                  onClick={closeReceiving}
+                  disabled={receivingSaving}
+                >
+                  Batal
+                </Button>
+                <Button type="submit" disabled={receivingSaving || speciesLoading}>
+                  {receivingSaving ? "Menyimpan…" : "Simpan penerimaan"}
+                </Button>
+              </div>
+            </form>
+          </section>
         </div>
       ) : null}
     </div>

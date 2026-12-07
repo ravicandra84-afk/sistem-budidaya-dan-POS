@@ -6,14 +6,28 @@ import {
   Bluetooth,
   CheckCircle2,
   CircleDollarSign,
+  Pencil,
+  Plus,
   RefreshCw,
   ShoppingCart,
+  Trash2,
 } from "lucide-react";
+import {
+  POS_ERROR_CODES,
+  createSaleSchema,
+  type CreateSaleInput,
+  type PaymentMethod,
+  type ProductTrackingMode,
+} from "@pfi/shared";
 import { useAuth } from "@/features/auth/auth-provider";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { buildEscPosReceiptBytes } from "@/lib/escpos-receipt";
 import { generateUuidV4 } from "@/lib/uuid";
-import { formatInteger, formatPosRupiah } from "@/lib/format";
+import {
+  formatInteger,
+  formatPosRupiah,
+  formatRupiah,
+} from "@/lib/format";
 import {
   connectBluetoothPrinter,
   isWebBluetoothSupported,
@@ -58,7 +72,7 @@ interface CatalogProduct {
   category_name?: string;
   sku: string;
   name: string;
-  tracking_mode: "BATCH_TRACKED" | "NON_BATCH";
+  tracking_mode: ProductTrackingMode;
   species: string | null;
   size_label: string | null;
   variant_label?: string | null;
@@ -68,6 +82,35 @@ interface CatalogProduct {
   stock_quantity: number | null;
   batches: CatalogBatch[];
 }
+
+interface CartAllocation {
+  batch_id: string;
+  batch_code: string;
+  quantity: number;
+}
+
+interface CartItem {
+  product_id: string;
+  product_sku: string;
+  product_name: string;
+  species_name: string;
+  size_label: string | null;
+  unit: string;
+  tracking_mode: ProductTrackingMode;
+  quantity: number;
+  expected_unit_price: number;
+  subtotal: number;
+  batch_allocations: CartAllocation[];
+}
+
+interface CheckoutAttempt {
+  fingerprint: string;
+  key: string;
+}
+
+const priceMismatchCode = POS_ERROR_CODES.find(
+  (errorCode) => errorCode === "PRICE_MISMATCH",
+);
 
 function categoryIdForProduct(product: CatalogProduct): string {
   return (
@@ -132,28 +175,41 @@ function formatQuantity(value: number): string {
   );
 }
 
+function calculateSubtotal(quantity: number, unitPrice: number): number {
+  // Keep each cart line at the same two-decimal precision as the API.
+  return Math.round(quantity * unitPrice * 100) / 100;
+}
+
+function formatProductPrice(product: CatalogProduct): string {
+  return product.tracking_mode === "NON_BATCH"
+    ? formatRupiah(product.unit_price)
+    : formatPosRupiah(product.unit_price);
+}
+
 export function V46PosCatalog() {
   const { ready, session } = useAuth();
   const printerDevice = useRef<BluetoothDevice | null>(null);
+  const checkoutAttempt = useRef<CheckoutAttempt | null>(null);
   const [categories, setCategories] = useState<CatalogCategory[]>([]);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [legacyCatalog, setLegacyCatalog] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [selectedTypeId, setSelectedTypeId] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [batchQuantities, setBatchQuantities] = useState<
     Record<string, string>
   >({});
   const [quantity, setQuantity] = useState("1");
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "transfer">(
-    "cash",
-  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [cashReceived, setCashReceived] = useState("");
   const [transferConfirmed, setTransferConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
+  const [priceReviewRequired, setPriceReviewRequired] = useState(false);
   const [receipt, setReceipt] = useState<PosReceiptData | null>(null);
   const [receiptAutoPrint, setReceiptAutoPrint] = useState(false);
   const [printerConnected, setPrinterConnected] = useState(false);
@@ -182,6 +238,7 @@ export function V46PosCatalog() {
     })
       .then((response) => {
         if (!active) return;
+        setLegacyCatalog(false);
         setProducts(response.data.items);
         setCategories((current) =>
           current.length > 0
@@ -220,7 +277,7 @@ export function V46PosCatalog() {
                 species: item.species.species_name,
                 size_label: item.fish_size,
                 variant_label: null,
-                unit: "EKOR",
+                unit: "ekor",
                 unit_price: item.unit_price ?? 0,
                 available_stock: item.batch.current_stock,
                 stock_quantity: item.batch.current_stock,
@@ -238,6 +295,7 @@ export function V46PosCatalog() {
                 ],
               }),
             );
+            setLegacyCatalog(true);
             setProducts(legacyProducts);
             setCategories(categoriesFromProducts(legacyProducts));
           } catch (error) {
@@ -354,38 +412,161 @@ export function V46PosCatalog() {
         quantityNumber > 0 &&
         quantityHasTwoDecimals &&
         quantityNumber <= availableStock;
-  const total =
+  const draftSubtotal =
     selectedProduct && quantityValid
-      ? Number((quantityNumber * selectedProduct.unit_price).toFixed(2))
+      ? calculateSubtotal(quantityNumber, selectedProduct.unit_price)
       : null;
+  // Calculate the payable total from line subtotals, not a blended unit price.
+  const cartGrandTotal = Number(
+    cart.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2),
+  );
   const cashNumber = Number(cashReceived);
   const paymentValid =
     paymentMethod === "transfer"
       ? transferConfirmed
-      : total !== null && Number.isFinite(cashNumber) && cashNumber >= total;
-  const canSubmit =
+      : cart.length > 0 &&
+        Number.isFinite(cashNumber) &&
+        cashNumber >= cartGrandTotal;
+  const canAddToCart =
     Boolean(selectedProduct) &&
     !selectedProductOutOfStock &&
     quantityValid &&
+    !submitting;
+  const canSubmit =
+    cart.length > 0 &&
     paymentValid &&
-    !submitting &&
-    (selectedProduct?.tracking_mode === "NON_BATCH" ||
-      batchAllocations.length > 0);
+    !priceReviewRequired &&
+    !submitting;
   const changeDue =
     paymentMethod === "cash" &&
-    total !== null &&
+    cart.length > 0 &&
     Number.isFinite(cashNumber) &&
-    cashNumber >= total
-      ? Number((cashNumber - total).toFixed(2))
+    cashNumber >= cartGrandTotal
+      ? Number((cashNumber - cartGrandTotal).toFixed(2))
       : null;
 
   function selectProduct(product: CatalogProduct) {
     setSelectedProductId(product.id);
     setBatchQuantities({});
     setQuantity("1");
-    setCashReceived("");
-    setTransferConfirmed(false);
     setCheckoutError("");
+  }
+
+  function updateCart(update: (current: CartItem[]) => CartItem[]) {
+    const nextCart = update(cart);
+    if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
+      // Cart composition changes rotate the key and require transfer reconfirmation.
+      checkoutAttempt.current = null;
+      setTransferConfirmed(false);
+    }
+    setCart(nextCart);
+  }
+
+  function changePaymentMethod(method: PaymentMethod) {
+    if (method !== paymentMethod) {
+      checkoutAttempt.current = null;
+      setTransferConfirmed(false);
+    }
+    setPaymentMethod(method);
+  }
+
+  function changeCashReceived(value: string) {
+    const previousAmount = Number(cashReceived);
+    const nextAmount = Number(value);
+    if (
+      Number.isFinite(previousAmount) &&
+      Number.isFinite(nextAmount) &&
+      previousAmount !== nextAmount
+    ) {
+      checkoutAttempt.current = null;
+    } else if (!Number.isFinite(previousAmount) || !Number.isFinite(nextAmount)) {
+      if (cashReceived !== value) checkoutAttempt.current = null;
+    }
+    setCashReceived(value);
+  }
+
+  function changeTransferConfirmation(confirmed: boolean) {
+    if (confirmed !== transferConfirmed) checkoutAttempt.current = null;
+    setTransferConfirmed(confirmed);
+  }
+
+  function addDraftToCart() {
+    if (!selectedProduct || !canAddToCart || draftSubtotal === null) return;
+    const alreadyInCart = cart.some(
+      (item) => item.product_id === selectedProduct.id,
+    );
+    if (
+      legacyCatalog &&
+      cart.length > 0 &&
+      !alreadyInCart
+    ) {
+      setCheckoutError(
+        "Katalog versi lama hanya mendukung satu produk per transaksi. Muat ulang katalog untuk memakai keranjang multi-produk.",
+      );
+      return;
+    }
+
+    const productName = selectedProduct.variant_label
+      ? `${selectedProduct.name} ${selectedProduct.variant_label}`
+      : selectedProduct.name;
+    const cartItem: CartItem = {
+      product_id: selectedProduct.id,
+      product_sku: selectedProduct.sku,
+      product_name: productName,
+      species_name: selectedProduct.species ?? productName,
+      size_label: selectedProduct.size_label ?? selectedProduct.variant_label ?? null,
+      unit: selectedProduct.unit,
+      tracking_mode: selectedProduct.tracking_mode,
+      quantity: quantityNumber,
+      expected_unit_price: selectedProduct.unit_price,
+      subtotal: draftSubtotal,
+      batch_allocations: batchAllocations.map((allocation) => ({
+        ...allocation,
+        batch_code:
+          selectedProduct.batches.find(
+            (batch) => catalogBatchId(batch) === allocation.batch_id,
+          )?.batch_code ?? allocation.batch_id,
+      })),
+    };
+
+    updateCart((current) => {
+      const existingIndex = current.findIndex(
+        (item) => item.product_id === cartItem.product_id,
+      );
+      if (existingIndex < 0) return [...current, cartItem];
+      return current.map((item, index) =>
+        index === existingIndex ? cartItem : item,
+      );
+    });
+    setSelectedProductId("");
+    setBatchQuantities({});
+    setQuantity("1");
+    setCheckoutError("");
+  }
+
+  function editCartItem(item: CartItem) {
+    const product = products.find((candidate) => candidate.id === item.product_id);
+    if (!product) return;
+    setSelectedCategoryId(categoryIdForProduct(product));
+    setSelectedTypeId(productTypeKey(product));
+    setSelectedProductId(product.id);
+    setQuantity(String(item.quantity));
+    setBatchQuantities(
+      Object.fromEntries(
+        item.batch_allocations.map((allocation) => [
+          allocation.batch_id,
+          String(allocation.quantity),
+        ]),
+      ),
+    );
+    setCheckoutError("");
+  }
+
+  function removeCartItem(productId: string) {
+    if (cart.length === 1) setPriceReviewRequired(false);
+    updateCart((current) =>
+      current.filter((item) => item.product_id !== productId),
+    );
   }
 
   function chooseCategory(categoryId: string) {
@@ -450,43 +631,84 @@ export function V46PosCatalog() {
   }
 
   async function submitSale() {
-    if (!session || !selectedProduct || !canSubmit) return;
+    if (!session || cart.length === 0 || !canSubmit) return;
     setSubmitting(true);
     setCheckoutError("");
-    const payload = selectedProduct.id.startsWith("legacy-")
-      ? {
-          batch_id: batchAllocations[0]?.batch_id,
-          quantity: quantityNumber,
-          expected_unit_price: selectedProduct.unit_price,
-          payment_method: paymentMethod,
-          ...(paymentMethod === "cash"
-            ? { cash_received: cashNumber }
-            : { transfer_confirmed: true as const }),
-        }
-      : {
-          product_id: selectedProduct.id,
-          ...(selectedProduct.tracking_mode === "BATCH_TRACKED"
-            ? batchAllocations.length === 1
-              ? { batch_id: batchAllocations[0]?.batch_id }
-              : { batch_allocations: batchAllocations }
-            : { batch_id: null }),
-          quantity: quantityNumber,
-          expected_unit_price: selectedProduct.unit_price,
-          payment_method: paymentMethod,
-          ...(paymentMethod === "cash"
-            ? { cash_received: cashNumber }
-            : { transfer_confirmed: true as const }),
-        };
+    const legacyItem =
+      cart.length === 1 && cart[0]!.product_id.startsWith("legacy-")
+        ? cart[0]!
+        : null;
+    const checkoutItems = cart.map((item) => ({
+      product_id: item.product_id,
+      expected_unit_price: item.expected_unit_price,
+      ...(item.tracking_mode === "BATCH_TRACKED"
+        ? {
+            batch_allocations: item.batch_allocations.map(
+              ({ batch_id, quantity: allocationQuantity }) => ({
+                batch_id,
+                quantity: allocationQuantity,
+              }),
+            ),
+          }
+        : { quantity: item.quantity }),
+    }));
+    let payload: CreateSaleInput;
+    if (legacyItem && paymentMethod === "cash") {
+      payload = {
+        batch_id: legacyItem.batch_allocations[0]?.batch_id,
+        quantity: legacyItem.quantity,
+        expected_unit_price: legacyItem.expected_unit_price,
+        payment_method: "cash",
+        cash_received: cashNumber,
+      };
+    } else if (legacyItem) {
+      payload = {
+        batch_id: legacyItem.batch_allocations[0]?.batch_id,
+        quantity: legacyItem.quantity,
+        expected_unit_price: legacyItem.expected_unit_price,
+        payment_method: "transfer",
+        transfer_confirmed: true,
+      };
+    } else if (paymentMethod === "cash") {
+      payload = {
+        items: checkoutItems,
+        payment_method: "cash",
+        cash_received: cashNumber,
+      };
+    } else {
+      payload = {
+        items: checkoutItems,
+        payment_method: "transfer",
+        transfer_confirmed: true,
+      };
+    }
+    const parsedPayload = createSaleSchema.safeParse(payload);
+    if (!parsedPayload.success) {
+      setCheckoutError("Isi keranjang atau pembayaran belum valid.");
+      setSubmitting(false);
+      return;
+    }
+    const fingerprint = JSON.stringify(parsedPayload.data);
+    // Retry an unchanged checkout with the same key; payload changes rotate it.
+    if (!checkoutAttempt.current || checkoutAttempt.current.fingerprint !== fingerprint) {
+      checkoutAttempt.current = { fingerprint, key: generateUuidV4() };
+    }
     try {
       const response = await apiRequest<{
-        sale: { id: string };
+        sale: { id: string; checkout_group_id?: string };
         receipt: PosReceiptData;
       }>("/pos/sales", {
         method: "POST",
         token: session.accessToken,
-        headers: { "Idempotency-Key": generateUuidV4() },
-        body: JSON.stringify(payload),
+        headers: { "Idempotency-Key": checkoutAttempt.current.key },
+        body: JSON.stringify(parsedPayload.data),
       });
+      checkoutAttempt.current = null;
+      setCart([]);
+      setPaymentMethod("cash");
+      setCashReceived("");
+      setTransferConfirmed(false);
+      setPriceReviewRequired(false);
       setReceipt(response.data.receipt);
       const connectedPrinter = printerDevice.current;
       setReceiptAutoPrint(!connectedPrinter);
@@ -510,6 +732,54 @@ export function V46PosCatalog() {
         }
       }
     } catch (caught) {
+      if (
+        caught instanceof ApiClientError &&
+        priceMismatchCode !== undefined &&
+        caught.code === priceMismatchCode
+      ) {
+        checkoutAttempt.current = null;
+        try {
+          const latest = await apiRequest<{ items: CatalogProduct[] }>(
+            "/pos/catalog",
+            { token: session.accessToken },
+          );
+          setProducts(latest.data.items);
+          const currentPrice = Number(caught.details?.current_unit_price);
+          const expectedPrice = Number(caught.details?.expected_unit_price);
+          updateCart((current) =>
+            current.map((item) => {
+              const product = latest.data.items.find(
+                (candidate) => candidate.id === item.product_id,
+              );
+              const fallbackMatches =
+                Number.isFinite(expectedPrice) &&
+                item.expected_unit_price === expectedPrice;
+              const nextPrice = product?.unit_price ??
+                (fallbackMatches && Number.isFinite(currentPrice)
+                  ? currentPrice
+                  : item.expected_unit_price);
+              return nextPrice === item.expected_unit_price
+                ? item
+                : {
+                    ...item,
+                    expected_unit_price: nextPrice,
+                    subtotal: calculateSubtotal(item.quantity, nextPrice),
+                  };
+            }),
+          );
+          setPriceReviewRequired(true);
+          setCheckoutError(
+            "Harga berubah dan katalog terbaru sudah dimuat. Tinjau harga serta total, lalu konfirmasikan sebelum membayar kembali.",
+          );
+        } catch {
+          checkoutAttempt.current = null;
+          setPriceReviewRequired(true);
+          setCheckoutError(
+            "Harga berubah, tetapi katalog terbaru belum dapat dimuat. Muat ulang katalog sebelum membayar kembali.",
+          );
+        }
+        return;
+      }
       setCheckoutError(
         caught instanceof ApiClientError
           ? caught.message
@@ -736,7 +1006,7 @@ export function V46PosCatalog() {
                         </p>
                         <div className="mt-3 flex flex-col items-start gap-2">
                           <span className="text-sm font-bold tabular-nums text-marine">
-                            {formatPosRupiah(product.unit_price)}
+                            {formatProductPrice(product)}
                           </span>
                           {stock > 0 ? (
                             <span className="text-xs font-semibold tabular-nums text-slate-700">
@@ -766,26 +1036,22 @@ export function V46PosCatalog() {
               <CircleDollarSign className="size-5 text-teal" />
             </div>
             <div className="space-y-4 p-4">
-              {!selectedProduct ? (
-                <p className="text-sm text-slate-600">
-                  Pilih kategori, jenis, dan varian terlebih dahulu.
-                </p>
-              ) : (
+              {selectedProduct ? (
                 <>
-                  <div>
-                    <p className="font-bold text-marine">
-                      {selectedProduct.name}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {selectedProduct.tracking_mode === "BATCH_TRACKED"
-                        ? [
-                            selectedProduct.variant_label,
-                            selectedProduct.size_label,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || "Batch ikan"
-                        : `Barang · ${selectedProduct.unit}`}
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-marine">{selectedProduct.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {selectedProduct.tracking_mode === "BATCH_TRACKED"
+                          ? `${selectedProduct.species ?? "Ikan"} · ${selectedProduct.size_label ?? "Ukuran tidak tersedia"}`
+                          : `Barang · ${selectedProduct.unit}`}
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500">
+                      {cart.some((item) => item.product_id === selectedProduct.id)
+                        ? "Mengubah item"
+                        : "Item baru"}
+                    </span>
                   </div>
                   {selectedProductOutOfStock ? (
                     <p
@@ -864,7 +1130,7 @@ export function V46PosCatalog() {
                     <div>
                       <p className="text-xs text-slate-500">Harga satuan</p>
                       <p className="mt-1 font-bold tabular-nums text-marine">
-                        {formatPosRupiah(selectedProduct.unit_price)}
+                        {formatProductPrice(selectedProduct)}
                       </p>
                     </div>
                   </div>
@@ -886,90 +1152,198 @@ export function V46PosCatalog() {
                       />
                     </Field>
                   ) : null}
-                  <Field id="pos-payment" label="Metode pembayaran">
-                    <Select
-                      id="pos-payment"
-                      value={paymentMethod}
-                      onChange={(event) =>
-                        setPaymentMethod(
-                          event.target.value as "cash" | "transfer",
-                        )
-                      }
-                    >
-                      <option value="cash">Tunai</option>
-                      <option value="transfer">Transfer</option>
-                    </Select>
-                  </Field>
-                  {paymentMethod === "cash" ? (
-                    <div className="space-y-2">
-                      <Field id="pos-cash" label="Uang diterima" required>
-                        <Input
-                          id="pos-cash"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={cashReceived}
-                          onChange={(event) =>
-                            setCashReceived(event.target.value)
-                          }
-                        />
-                      </Field>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="min-h-11"
-                        disabled={total === null}
-                        onClick={() => {
-                          if (total !== null) setCashReceived(String(total));
-                        }}
-                      >
-                        <Banknote className="size-4" aria-hidden="true" />
-                        Uang Pas
-                      </Button>
-                    </div>
-                  ) : (
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={transferConfirmed}
-                        onChange={(event) =>
-                          setTransferConfirmed(event.target.checked)
-                        }
-                      />
-                      Dana transfer sudah diterima
-                    </label>
-                  )}
-                  <div className="border-t border-border pt-3">
-                    <p className="text-xs text-slate-500">Total Tagihan</p>
-                    <p className="mt-1 text-xl font-bold tabular-nums text-marine">
-                      {total === null ? "—" : formatPosRupiah(total)}
-                    </p>
-                    {changeDue !== null ? (
-                      <p className="mt-1 text-xs tabular-nums text-slate-600">
-                        Uang Kembalian {formatPosRupiah(changeDue)}
-                      </p>
-                    ) : null}
-                  </div>
-                  {checkoutError ? (
-                    <p
-                      className="border-l-4 border-danger bg-[#fef2f2] px-3 py-2 text-sm text-danger"
-                      role="alert"
-                    >
-                      {checkoutError}
+                  {draftSubtotal !== null ? (
+                    <p className="text-xs tabular-nums text-slate-600">
+                      Subtotal item: {formatPosRupiah(draftSubtotal)}
                     </p>
                   ) : null}
                   <Button
                     type="button"
                     className="w-full"
-                    aria-label="Simpan penjualan"
-                    disabled={!canSubmit}
-                    onClick={() => void submitSale()}
+                    disabled={!canAddToCart}
+                    onClick={addDraftToCart}
                   >
-                    <ShoppingCart className="size-4" />
-                    {submitting ? "Memproses…" : "Konfirmasi & Cetak Transaksi"}
+                    <Plus className="size-4" aria-hidden="true" />
+                    {cart.some((item) => item.product_id === selectedProduct.id)
+                      ? "Perbarui item keranjang"
+                      : "Tambahkan ke keranjang"}
                   </Button>
                 </>
+              ) : (
+                <p className="text-sm text-slate-600">
+                  Pilih kategori, jenis, dan varian untuk menambahkan item.
+                </p>
               )}
+
+              <section className="border-t border-border pt-4" aria-label="Keranjang belanja">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-bold text-marine">Keranjang</h3>
+                  <span className="text-xs tabular-nums text-slate-500">
+                    {cart.length} item
+                  </span>
+                </div>
+                {cart.length === 0 ? (
+                  <p className="mt-3 text-sm text-slate-600">
+                    Belum ada item. Pilih produk lalu tambahkan ke keranjang.
+                  </p>
+                ) : (
+                  <ul className="mt-3 divide-y divide-border">
+                    {cart.map((item) => (
+                      <li key={item.product_id} className="py-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-marine">
+                              {item.product_name}
+                            </p>
+                            <p className="text-xs text-slate-600">
+                              {formatQuantity(item.quantity)} {item.unit}
+                              {item.size_label ? ` · ${item.size_label}` : ""}
+                            </p>
+                            {item.batch_allocations.length > 0 ? (
+                              <p className="mt-1 text-xs text-slate-500">
+                                {item.batch_allocations
+                                  .map(
+                                    (allocation) =>
+                                      `${allocation.batch_code}: ${formatInteger(allocation.quantity)} ekor`,
+                                  )
+                                  .join(" · ")}
+                              </p>
+                            ) : null}
+                            <p className="mt-1 text-xs tabular-nums text-slate-600">
+                              {formatRupiah(item.expected_unit_price)} × {formatQuantity(item.quantity)} {item.unit}
+                            </p>
+                            <p className="mt-1 text-sm font-bold tabular-nums text-marine">
+                              Subtotal {formatRupiah(item.subtotal)}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 gap-1">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              aria-label={`Ubah ${item.product_name}`}
+                              title="Ubah item"
+                              onClick={() => editCartItem(item)}
+                            >
+                              <Pencil className="size-4" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="danger"
+                              aria-label={`Hapus ${item.product_name}`}
+                              title="Hapus item"
+                              onClick={() => removeCartItem(item.product_id)}
+                            >
+                              <Trash2 className="size-4" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <div className="grid grid-cols-2 gap-3 border-y border-border py-3">
+                <div>
+                  <p className="text-xs text-slate-500">Jumlah item</p>
+                  <p className="mt-1 font-bold tabular-nums text-marine">{cart.length}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Grand total</p>
+                  <p className="mt-1 font-bold tabular-nums text-marine">
+                    {cart.length === 0 ? "—" : formatRupiah(cartGrandTotal)}
+                  </p>
+                </div>
+              </div>
+
+              {priceReviewRequired ? (
+                <label className="flex items-start gap-2 border-l-4 border-warning bg-[#fff7ed] px-3 py-3 text-sm text-[#7c4700]">
+                  <input
+                    className="mt-1"
+                    type="checkbox"
+                    checked={!priceReviewRequired}
+                    onChange={(event) =>
+                      setPriceReviewRequired(!event.target.checked)
+                    }
+                  />
+                  <span>
+                    Harga berubah. Tinjau harga dan subtotal terbaru di keranjang,
+                    lalu centang untuk mengonfirmasi.
+                  </span>
+                </label>
+              ) : null}
+
+              <Field id="pos-payment" label="Metode pembayaran">
+                <Select
+                  id="pos-payment"
+                  value={paymentMethod}
+                  onChange={(event) =>
+                    changePaymentMethod(event.target.value as PaymentMethod)
+                  }
+                >
+                  <option value="cash">Tunai</option>
+                  <option value="transfer">Transfer</option>
+                </Select>
+              </Field>
+              {paymentMethod === "cash" ? (
+                <div className="space-y-2">
+                  <Field id="pos-cash" label="Uang diterima" required>
+                    <Input
+                      id="pos-cash"
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={cashReceived}
+                      disabled={cart.length === 0}
+                      onChange={(event) => changeCashReceived(event.target.value)}
+                    />
+                  </Field>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="min-h-11"
+                    disabled={cart.length === 0}
+                    onClick={() => changeCashReceived(String(cartGrandTotal))}
+                  >
+                    <Banknote className="size-4" aria-hidden="true" />
+                    Uang Pas
+                  </Button>
+                </div>
+              ) : (
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={transferConfirmed}
+                    onChange={(event) =>
+                      changeTransferConfirmation(event.target.checked)
+                    }
+                  />
+                  Dana transfer sudah diterima
+                </label>
+              )}
+              {changeDue !== null ? (
+                <p className="text-xs tabular-nums text-slate-600">
+                  Uang kembalian {formatRupiah(changeDue)}
+                </p>
+              ) : null}
+              {checkoutError ? (
+                <p
+                  className="border-l-4 border-danger bg-[#fef2f2] px-3 py-2 text-sm text-danger"
+                  role="alert"
+                >
+                  {checkoutError}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                className="w-full"
+                aria-label="Bayar keranjang"
+                disabled={!canSubmit}
+                onClick={() => void submitSale()}
+              >
+                <ShoppingCart className="size-4" aria-hidden="true" />
+                {submitting ? "Memproses…" : "Bayar & cetak struk"}
+              </Button>
             </div>
           </section>
         </div>
