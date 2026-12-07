@@ -71,6 +71,7 @@ interface VoidSaleResponse {
   batch_status: "active" | "completed" | "voided";
 }
 
+// RBAC: sale details are available to Owner, Admin Operasional, and Kasir.
 const allowedRoles = ["Owner", "Admin Operasional", "Kasir"] as const;
 
 function errorMessage(error: unknown): string {
@@ -108,7 +109,7 @@ export default function PosSaleDetailPage() {
   const { id: saleId } = useParams<{ id: string }>();
   const { ready, session } = useAuth();
   const router = useRouter();
-  const canAccess =
+  const isAllowed =
     session !== null &&
     allowedRoles.includes(session.user.role as (typeof allowedRoles)[number]);
   const [sale, setSale] = useState<SaleDetail | null>(null);
@@ -127,11 +128,17 @@ export default function PosSaleDetailPage() {
   const [batchError, setBatchError] = useState("");
 
   useEffect(() => {
-    if (ready && session && !canAccess) router.replace("/batches");
-  }, [canAccess, ready, router, session]);
+    if (!session) return;
+    if (!isAllowed) router.replace("/batches");
+  }, [isAllowed, router, session]);
 
   useEffect(() => {
-    if (!session || !canAccess || !saleId) return;
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/batches");
+      return;
+    }
+    if (!saleId) return;
     let active = true;
     setLoading(true);
     setLoadError("");
@@ -151,9 +158,9 @@ export default function PosSaleDetailPage() {
     return () => {
       active = false;
     };
-  }, [canAccess, reloadKey, saleId, session]);
+  }, [isAllowed, reloadKey, saleId, session]);
 
-  if (!ready || !session || !canAccess) return <PageSkeleton />;
+  if (!ready || !session || !isAllowed) return <PageSkeleton />;
 
   async function refreshSale(): Promise<SaleDetail | null> {
     if (!session || !saleId) return null;

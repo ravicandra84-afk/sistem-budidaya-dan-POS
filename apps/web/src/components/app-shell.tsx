@@ -3,7 +3,6 @@
 import {
   Fish,
   LogOut,
-  Plus,
   ReceiptText,
   ScrollText,
   ShoppingCart,
@@ -51,30 +50,36 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
+  const role = session.user.role;
   const navigation = [
-    { href: "/batches", label: "Batch & penerimaan", Icon: Fish },
-    ...(session.user.role === "Owner" ||
-    session.user.role === "Admin Operasional" ||
-    session.user.role === "Kasir"
+    // RBAC: batches are limited to operational batch roles.
+    ...(role === "Owner" ||
+    role === "Admin Operasional" ||
+    role === "Kepala Budidaya"
+      ? [{ href: "/batches", label: "Batch & penerimaan", Icon: Fish }]
+      : []),
+    // RBAC: only Owner and Kasir can open POS.
+    ...(role === "Owner" || role === "Kasir"
       ? [{ href: "/pos", label: "POS / Kasir", Icon: ShoppingCart }]
       : []),
-    ...(session.user.role === "Owner" ||
-    session.user.role === "Admin Operasional"
+    // RBAC: prices are managed by Owner and Admin Operasional.
+    ...(role === "Owner" || role === "Admin Operasional"
       ? [{ href: "/pos/prices", label: "Daftar harga", Icon: Tag }]
       : []),
-    ...(session.user.role === "Owner"
+    // RBAC: user management is Owner-only.
+    ...(role === "Owner"
       ? [{ href: "/users", label: "Manajemen User", Icon: UsersRound }]
       : []),
-    ...(session.user.role === "Owner" ||
-    session.user.role === "Admin Operasional" ||
-    session.user.role === "Kasir"
+    // RBAC: sales history is available to all POS and admin roles.
+    ...(role === "Owner" ||
+    role === "Admin Operasional" ||
+    role === "Kasir"
       ? [{ href: "/pos/sales", label: "Riwayat penjualan", Icon: ReceiptText }]
       : []),
-    ...(session.user.role === "Admin Operasional" ||
-    session.user.role === "Kepala Budidaya"
-      ? [{ href: "/batches/new", label: "Penerimaan baru", Icon: Plus }]
+    // RBAC: audit history is Owner-only.
+    ...(role === "Owner"
+      ? [{ href: "/audit", label: "Audit operasional", Icon: ScrollText }]
       : []),
-    { href: "/audit", label: "Audit operasional", Icon: ScrollText },
   ];
 
   function isActive(href: string) {

@@ -11,7 +11,8 @@ import type { PaginationQuery } from "@pfi/shared";
 
 @Controller("audit-logs")
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles("Owner", "Admin Operasional", "Kepala Budidaya")
+// Audit-log access is limited to Owner.
+@Roles("Owner")
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 

@@ -15,6 +15,7 @@ import {
 import {
   PRICE_MANAGEMENT_ROLES,
   POS_ROLES,
+  SALES_HISTORY_ROLES,
   createSalePriceSchema,
   createSaleSchema,
   posBatchesListQuerySchema,
@@ -49,7 +50,7 @@ export class PosController {
   constructor(private readonly posService: PosService) {}
 
   @Get()
-  @Roles(...POS_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   listSales(
     @Query(new ZodValidationPipe(posSalesListQuerySchema))
     query: PosSalesListQuery,
@@ -70,7 +71,7 @@ export class PosController {
   }
 
   @Get(":sale_id")
-  @Roles(...POS_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   getSale(
     @Param("sale_id", new ZodValidationPipe(z.uuid())) saleId: string,
     @Req() request: RequestWithId,
@@ -79,7 +80,7 @@ export class PosController {
   }
 
   @Get(":sale_id/receipt")
-  @Roles(...POS_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   getReceipt(
     @Param("sale_id", new ZodValidationPipe(z.uuid())) saleId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -114,7 +115,7 @@ export class PosPricesController {
   constructor(private readonly catalogService: PosCatalogService) {}
 
   @Get()
-  @Roles(...POS_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   listPrices(
     @Query(new ZodValidationPipe(posPricesListQuerySchema))
     query: PosPricesListQuery,

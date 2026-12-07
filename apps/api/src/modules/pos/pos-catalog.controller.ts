@@ -16,7 +16,7 @@ import {
 import {
   PRICE_MANAGEMENT_ROLES,
   POS_ROLES,
-  USER_ROLES,
+  SALES_HISTORY_ROLES,
   createProductCategorySchema,
   createProductSchema,
   productCatalogListQuerySchema,
@@ -46,7 +46,7 @@ export class PosCategoriesController {
   constructor(private readonly catalogService: PosCatalogService) {}
 
   @Get()
-  @Roles(...USER_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   list(
     @Query(new ZodValidationPipe(productCatalogListQuerySchema))
     query: ProductCatalogListQuery,
@@ -98,7 +98,7 @@ export class PosProductsController {
   constructor(private readonly catalogService: PosCatalogService) {}
 
   @Get()
-  @Roles(...USER_ROLES)
+  @Roles(...SALES_HISTORY_ROLES)
   list(
     @Query(new ZodValidationPipe(productCatalogListQuerySchema))
     query: ProductCatalogListQuery,

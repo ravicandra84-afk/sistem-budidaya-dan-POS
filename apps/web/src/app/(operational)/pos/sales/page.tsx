@@ -40,6 +40,7 @@ interface PosSale {
   status: "active" | "voided";
 }
 
+// RBAC: sales history is available to Owner, Admin Operasional, and Kasir.
 const allowedRoles = ["Owner", "Admin Operasional", "Kasir"] as const;
 
 function displayError(error: unknown): string {
@@ -66,7 +67,7 @@ function SaleStatusBadge({ status }: { status: PosSale["status"] }) {
 export default function PosSalesPage() {
   const { ready, session } = useAuth();
   const router = useRouter();
-  const canAccess =
+  const isAllowed =
     session !== null &&
     allowedRoles.includes(session.user.role as (typeof allowedRoles)[number]);
   const [page, setPage] = useState(1);
@@ -86,11 +87,16 @@ export default function PosSalesPage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    if (ready && session && !canAccess) router.replace("/batches");
-  }, [canAccess, ready, router, session]);
+    if (!session) return;
+    if (!isAllowed) router.replace("/batches");
+  }, [isAllowed, router, session]);
 
   useEffect(() => {
-    if (!session || !canAccess) return;
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/batches");
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
@@ -122,9 +128,9 @@ export default function PosSalesPage() {
     return () => {
       active = false;
     };
-  }, [appliedFilters, canAccess, limit, page, reloadKey, session]);
+  }, [appliedFilters, isAllowed, limit, page, reloadKey, router, session]);
 
-  if (!ready || !session || !canAccess) return <PageSkeleton />;
+  if (!ready || !session || !isAllowed) return <PageSkeleton />;
 
   function applyFilters() {
     if (startDateInput && endDateInput && startDateInput > endDateInput) {

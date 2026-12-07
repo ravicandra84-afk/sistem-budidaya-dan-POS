@@ -69,7 +69,8 @@ interface UncertainAttempt {
   payload: string;
 }
 
-const allowedRoles = ["Owner", "Admin Operasional", "Kasir"] as const;
+// RBAC: only Owner and Kasir can use the cashier page.
+const allowedRoles = ["Owner", "Kasir"] as const;
 
 function displayError(error: unknown): string {
   return error instanceof ApiClientError
@@ -90,22 +91,23 @@ function safeNumber(
 export default function PosPage() {
   const { ready, session } = useAuth();
   const router = useRouter();
-  const canAccess =
+  const isAllowed =
     session !== null &&
     allowedRoles.includes(session.user.role as (typeof allowedRoles)[number]);
 
   useEffect(() => {
-    if (ready && session && !canAccess) router.replace("/batches");
-  }, [canAccess, ready, router, session]);
+    if (!session) return;
+    if (!isAllowed) router.replace("/batches");
+  }, [isAllowed, router, session]);
 
-  if (!ready || !session || !canAccess) return <PageSkeleton />;
+  if (!ready || !session || !isAllowed) return <PageSkeleton />;
   return <V46PosCatalog />;
 }
 
 export function LegacyPosPage() {
   const { ready, session } = useAuth();
   const router = useRouter();
-  const canAccess =
+  const isAllowed =
     session !== null &&
     allowedRoles.includes(session.user.role as (typeof allowedRoles)[number]);
   const [batchPage, setBatchPage] = useState(1);
@@ -136,11 +138,16 @@ export function LegacyPosPage() {
   const [receipt, setReceipt] = useState<PosReceiptData | null>(null);
 
   useEffect(() => {
-    if (ready && session && !canAccess) router.replace("/batches");
-  }, [canAccess, ready, router, session]);
+    if (!session) return;
+    if (!isAllowed) router.replace("/batches");
+  }, [isAllowed, router, session]);
 
   useEffect(() => {
-    if (!session || !canAccess) return;
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/batches");
+      return;
+    }
     let active = true;
     setBatchListLoading(true);
     setBatchListError("");
@@ -161,10 +168,15 @@ export function LegacyPosPage() {
     return () => {
       active = false;
     };
-  }, [batchPage, batchReload, canAccess, session]);
+  }, [batchPage, batchReload, isAllowed, router, session]);
 
   useEffect(() => {
-    if (!session || !selectedBatchId) return;
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/batches");
+      return;
+    }
+    if (!selectedBatchId) return;
     let active = true;
     setDetailLoading(true);
     setDetailError("");
@@ -198,9 +210,9 @@ export function LegacyPosPage() {
     return () => {
       active = false;
     };
-  }, [detailReload, selectedBatchId, session]);
+  }, [detailReload, isAllowed, router, selectedBatchId, session]);
 
-  if (!ready || !session || !canAccess) return <PageSkeleton />;
+  if (!ready || !session || !isAllowed) return <PageSkeleton />;
 
   const quantity = Number(quantityInput);
   const quantityIsValid =

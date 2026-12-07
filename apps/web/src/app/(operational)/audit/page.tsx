@@ -1,12 +1,14 @@
 "use client";
 
 import { CalendarDays, RotateCcw } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { paginationQuerySchema } from "@pfi/shared";
 import { Button } from "@/components/ui/button";
 import {
   EmptyState,
   ErrorState,
+  PageSkeleton,
   TableSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input } from "@/components/ui/field";
@@ -30,6 +32,9 @@ function displayError(error: unknown): string {
 
 export default function AuditPage() {
   const { session } = useAuth();
+  const router = useRouter();
+  // RBAC: only Owner can access audit history.
+  const isAllowed = session?.user.role === "Owner";
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
   const [startDate, setStartDate] = useState("");
@@ -41,6 +46,10 @@ export default function AuditPage() {
 
   useEffect(() => {
     if (!session) return;
+    if (!isAllowed) {
+      router.replace(session.user.role === "Kasir" ? "/pos" : "/batches");
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
@@ -81,7 +90,9 @@ export default function AuditPage() {
     return () => {
       active = false;
     };
-  }, [session, page, limit, startDate, endDate, reloadKey]);
+  }, [isAllowed, router, session, page, limit, startDate, endDate, reloadKey]);
+
+  if (!session || !isAllowed) return <PageSkeleton />;
 
   function resetFilters() {
     setStartDate("");

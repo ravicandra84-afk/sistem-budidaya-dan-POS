@@ -8,6 +8,7 @@ import {
   UserRoundCog,
   X,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { UserRole } from "@pfi/shared";
 import { PageHeader } from "@/components/page-header";
@@ -15,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   EmptyState,
   ErrorState,
+  PageSkeleton,
   TableSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input, Select } from "@/components/ui/field";
@@ -55,7 +57,9 @@ function displayError(error: unknown, fallback: string): string {
 
 export default function UsersPage() {
   const { session } = useAuth();
-  const isOwner = session?.user.role === "Owner";
+  const router = useRouter();
+  // RBAC: only Owner can access user management.
+  const isAllowed = session?.user.role === "Owner";
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -79,8 +83,9 @@ export default function UsersPage() {
   });
 
   useEffect(() => {
-    if (!session || session.user.role !== "Owner") {
-      setLoading(false);
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace(session.user.role === "Kasir" ? "/pos" : "/batches");
       return;
     }
 
@@ -104,25 +109,9 @@ export default function UsersPage() {
     return () => {
       active = false;
     };
-  }, [reloadKey, session]);
+  }, [isAllowed, reloadKey, router, session]);
 
-  if (!isOwner) {
-    return (
-      <section
-        className="border-y border-border bg-white px-5 py-8"
-        role="alert"
-      >
-        <PageHeader
-          eyebrow="Akses terbatas"
-          title="Manajemen User"
-          description="Hanya Owner yang dapat mengelola akun staf."
-        />
-        <p className="text-sm font-semibold text-danger">
-          Hanya Owner yang dapat mengelola akun staf.
-        </p>
-      </section>
-    );
-  }
+  if (!session || !isAllowed) return <PageSkeleton />;
 
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Plus, RefreshCw } from "lucide-react";
 import { batchListQuerySchema } from "@pfi/shared";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import { generateUuidV4 } from "@/lib/uuid";
 
 export default function BatchesPage() {
   const { session } = useAuth();
+  const router = useRouter();
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
   const [status, setStatus] = useState("");
@@ -43,9 +45,23 @@ export default function BatchesPage() {
     session?.user.role === "Kepala Budidaya";
   const canManageReadiness =
     session?.user.role === "Owner" || session?.user.role === "Kepala Budidaya";
+  // RBAC: only batch operations roles can view this page.
+  const isAllowed =
+    session?.user.role === "Owner" ||
+    session?.user.role === "Admin Operasional" ||
+    session?.user.role === "Kepala Budidaya";
 
   useEffect(() => {
     if (!session) return;
+    if (!isAllowed) router.replace("/pos");
+  }, [isAllowed, router, session]);
+
+  useEffect(() => {
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/pos");
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
@@ -86,10 +102,10 @@ export default function BatchesPage() {
     return () => {
       active = false;
     };
-  }, [limit, page, reload, session, status]);
+  }, [isAllowed, limit, page, reload, router, session, status]);
 
   async function openReadiness(batch: BatchItem) {
-    if (!session) return;
+    if (!session || !isAllowed) return;
     setActionError("");
     setNote("");
     const detail = await apiRequest<BatchItem>(

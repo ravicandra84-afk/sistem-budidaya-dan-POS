@@ -52,6 +52,11 @@ export default function BatchDetailPage() {
   const batchId = params.id;
   const { session } = useAuth();
   const router = useRouter();
+  // RBAC: only batch operations roles can view batch details.
+  const isAllowed =
+    session?.user.role === "Owner" ||
+    session?.user.role === "Admin Operasional" ||
+    session?.user.role === "Kepala Budidaya";
   const dialogRef = useRef<HTMLDialogElement>(null);
   const voidAttempt = useRef<PendingVoid | null>(null);
   const [detail, setDetail] = useState<BatchDetailItem | null>(null);
@@ -66,7 +71,12 @@ export default function BatchDetailPage() {
   const [readinessError, setReadinessError] = useState("");
 
   useEffect(() => {
-    if (!session || !batchId) return;
+    if (!session) return;
+    if (!isAllowed) {
+      router.replace("/pos");
+      return;
+    }
+    if (!batchId) return;
     let active = true;
     setLoading(true);
     setError("");
@@ -91,7 +101,7 @@ export default function BatchDetailPage() {
     return () => {
       active = false;
     };
-  }, [batchId, reloadKey, session]);
+  }, [batchId, isAllowed, reloadKey, router, session]);
 
   const canChangeReadiness =
     (session?.user.role === "Owner" ||
@@ -191,7 +201,7 @@ export default function BatchDetailPage() {
     }
   }
 
-  if (loading) return <PageSkeleton />;
+  if (!isAllowed || loading) return <PageSkeleton />;
   if (error)
     return (
       <ErrorState

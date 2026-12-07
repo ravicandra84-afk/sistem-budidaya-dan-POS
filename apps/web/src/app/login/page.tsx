@@ -19,7 +19,9 @@ export default function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (ready && session) router.replace("/batches");
+    if (!ready || !session) return;
+    // RBAC: send each role to its approved default page after login.
+    router.replace(session.user.role === "Kasir" ? "/pos" : "/batches");
   }, [ready, router, session]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -28,7 +30,6 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await signIn(email, password);
-      router.replace("/batches");
     } catch (caught) {
       setError(
         caught instanceof ApiClientError
