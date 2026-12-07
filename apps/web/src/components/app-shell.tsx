@@ -71,9 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ? [{ href: "/users", label: "Manajemen User", Icon: UsersRound }]
       : []),
     // RBAC: sales history is available to all POS and admin roles.
-    ...(role === "Owner" ||
-    role === "Admin Operasional" ||
-    role === "Kasir"
+    ...(role === "Owner" || role === "Admin Operasional" || role === "Kasir"
       ? [{ href: "/pos/sales", label: "Riwayat penjualan", Icon: ReceiptText }]
       : []),
     // RBAC: audit history is Owner-only.
