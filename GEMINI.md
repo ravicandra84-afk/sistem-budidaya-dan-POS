@@ -30,6 +30,8 @@ Before implementing or changing behavior, locate and read the relevant sections 
 - `architecture.md` — system architecture, relational database schema, transaction flows, device/printing strategy, and owner-approved architecture decisions.
 - `implementation_plan.md` — ordered phases, task IDs, dependencies, gates, and task-level acceptance criteria.
 
+- **Before changing code:** read [`docs/PROJECT_SYSTEM_GUIDE.md`](docs/PROJECT_SYSTEM_GUIDE.md) for the audited architecture, actual schema/routes/UI map, and known contract gaps. The guide is an implementation index; it does not override the source-of-truth hierarchy below.
+
 - Required V4.6 guardrail: `.github/skills/v46-pos-guard/SKILL.md`.
   If a required document is missing, report that fact. Do not reconstruct missing requirements from memory or invent a replacement contract.
 

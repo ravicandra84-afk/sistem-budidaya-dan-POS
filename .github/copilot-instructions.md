@@ -6,6 +6,8 @@ This file is the repository-wide entry point for GitHub Copilot Chat and Copilot
 
 Before planning, editing code, or running commands, read and follow the complete project rules in **`AGENTS.md`** at the repository root, together with the four core project documents:
 
+- `docs/PROJECT_SYSTEM_GUIDE.md` — required audited map of current architecture, schema, API routes, UI, guardrails, and known implementation/contract gaps. It is an index, not a replacement for the source-of-truth hierarchy.
+
 1. `master_blueprint_api_contract_pfi_main.md` — Single Source of Truth (SSOT) for the locked V4.5 Receiving/Batch/VOID module and POS business decisions.
 2. `prd.md` — Product requirements, user roles, pages (`PG-01`–`PG-11`), user flows, validation rules, and acceptance criteria.
 3. `architecture.md` — System architecture, PostgreSQL schema, concurrency/security rules, printing strategy, and owner-approved decisions (`APPROVED — OWNER`).
