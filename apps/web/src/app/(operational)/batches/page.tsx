@@ -16,6 +16,7 @@ import {
   TableSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { PageHeader } from "@/components/page-header";
 import { PaginationControls } from "@/components/pagination-controls";
 import { StatusBadge } from "@/components/ui/badge";
@@ -57,10 +58,6 @@ function emptyReceivingValues(): ReceivingValues {
     weight_sample_per_500: "",
     fish_size: "",
   };
-}
-
-function normalizeDecimalInput(value: string): string {
-  return value.trim().replace(",", ".");
 }
 
 export default function BatchesPage() {
@@ -202,10 +199,10 @@ export default function BatchesPage() {
       species_id: receivingValues.species_id,
       entry_date: receivingValues.entry_date,
       quantity: Number(receivingValues.quantity),
-      purchase_capital: normalizeDecimalInput(receivingValues.purchase_capital),
-      shipping_capital: normalizeDecimalInput(receivingValues.shipping_capital),
+      purchase_capital: receivingValues.purchase_capital,
+      shipping_capital: receivingValues.shipping_capital,
       weight_sample_per_500: receivingValues.weight_sample_per_500
-        ? normalizeDecimalInput(receivingValues.weight_sample_per_500)
+        ? receivingValues.weight_sample_per_500
         : undefined,
       fish_size: receivingValues.fish_size,
     });
@@ -626,18 +623,14 @@ export default function BatchesPage() {
                 label="Jumlah ikan (ekor)"
                 required
               >
-                <Input
+                <FormattedNumberInput
                   id="receiving-quantity"
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={1_000_000}
-                  step={1}
                   value={receivingValues.quantity}
-                  onChange={(event) =>
+                  allowDecimal={false}
+                  onValueChange={(quantity) =>
                     setReceivingValues((current) => ({
                       ...current,
-                      quantity: event.target.value,
+                      quantity,
                     }))
                   }
                   required
@@ -648,14 +641,15 @@ export default function BatchesPage() {
                 label="Modal pembelian (Rp)"
                 required
               >
-                <Input
+                <FormattedNumberInput
                   id="receiving-purchase-capital"
-                  inputMode="decimal"
                   value={receivingValues.purchase_capital}
-                  onChange={(event) =>
+                  allowDecimal
+                  maxDecimals={2}
+                  onValueChange={(purchase_capital) =>
                     setReceivingValues((current) => ({
                       ...current,
-                      purchase_capital: event.target.value,
+                      purchase_capital,
                     }))
                   }
                   required
@@ -666,14 +660,15 @@ export default function BatchesPage() {
                 label="Modal pengiriman (Rp)"
                 required
               >
-                <Input
+                <FormattedNumberInput
                   id="receiving-shipping-capital"
-                  inputMode="decimal"
                   value={receivingValues.shipping_capital}
-                  onChange={(event) =>
+                  allowDecimal
+                  maxDecimals={2}
+                  onValueChange={(shipping_capital) =>
                     setReceivingValues((current) => ({
                       ...current,
-                      shipping_capital: event.target.value,
+                      shipping_capital,
                     }))
                   }
                   required
@@ -684,14 +679,15 @@ export default function BatchesPage() {
                 label="Sampel berat per 500 ekor (gram)"
                 hint="Opsional."
               >
-                <Input
+                <FormattedNumberInput
                   id="receiving-weight-sample"
-                  inputMode="decimal"
                   value={receivingValues.weight_sample_per_500}
-                  onChange={(event) =>
+                  allowDecimal
+                  maxDecimals={2}
+                  onValueChange={(weight_sample_per_500) =>
                     setReceivingValues((current) => ({
                       ...current,
-                      weight_sample_per_500: event.target.value,
+                      weight_sample_per_500,
                     }))
                   }
                 />

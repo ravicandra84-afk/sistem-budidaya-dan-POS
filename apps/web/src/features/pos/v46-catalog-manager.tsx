@@ -26,6 +26,7 @@ import {
   TableSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input, Select } from "@/components/ui/field";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 
 interface Category {
   id: string;
@@ -676,8 +677,7 @@ export function V46CatalogManager() {
     ? Math.round(enteredDelta * 100) / 100
     : 0;
   // Preview mengikuti presisi dua desimal yang dipakai untuk kuantitas stok.
-  const previewStock =
-    Math.round((currentStock + roundedDelta) * 100) / 100;
+  const previewStock = Math.round((currentStock + roundedDelta) * 100) / 100;
 
   return (
     <div>
@@ -734,7 +734,10 @@ export function V46CatalogManager() {
       </section>
 
       {actionError && !productEditorOpen ? (
-        <p className="mb-4 border border-danger/30 bg-red-50 px-3 py-2 text-sm text-danger" role="alert">
+        <p
+          className="mb-4 border border-danger/30 bg-red-50 px-3 py-2 text-sm text-danger"
+          role="alert"
+        >
           {actionError}
         </p>
       ) : null}
@@ -752,7 +755,9 @@ export function V46CatalogManager() {
                   <Button
                     key={status}
                     type="button"
-                    variant={categoryStatus === status ? "primary" : "secondary"}
+                    variant={
+                      categoryStatus === status ? "primary" : "secondary"
+                    }
                     aria-pressed={categoryStatus === status}
                     onClick={() => setCategoryStatus(status)}
                   >
@@ -1113,11 +1118,7 @@ export function V46CatalogManager() {
                 id="product-mode"
                 label="Mode pelacakan (ditentukan kategori)"
               >
-                <Select
-                  id="product-mode"
-                  value={form.tracking_mode}
-                  disabled
-                >
+                <Select id="product-mode" value={form.tracking_mode} disabled>
                   <option value="BATCH_TRACKED">Batch ikan</option>
                   <option value="NON_BATCH">Barang umum</option>
                 </Select>
@@ -1248,17 +1249,16 @@ export function V46CatalogManager() {
                       }
                     : {})}
                 >
-                  <Input
+                  <FormattedNumberInput
                     id="product-stock"
-                    type="number"
-                    min={0}
-                    step="0.01"
+                    allowDecimal
+                    maxDecimals={2}
                     value={form.stock_quantity ?? ""}
-                    readOnly={Boolean(editing)}
-                    onChange={(event) =>
+                    disabled={Boolean(editing)}
+                    onValueChange={(stock_quantity) =>
                       setForm((value) => ({
                         ...value,
-                        stock_quantity: event.target.value,
+                        stock_quantity,
                       }))
                     }
                   />
@@ -1286,17 +1286,15 @@ export function V46CatalogManager() {
                 />
               </Field>
               <Field id="product-price" label="Harga satuan">
-                <Input
+                <FormattedNumberInput
                   id="product-price"
-                  type="number"
-                  min={form.tracking_mode === "BATCH_TRACKED" ? 1 : 0.01}
-                  max="10000000"
-                  step={form.tracking_mode === "BATCH_TRACKED" ? 1 : "0.01"}
+                  allowDecimal={form.tracking_mode !== "BATCH_TRACKED"}
+                  maxDecimals={2}
                   value={form.unit_price}
-                  onChange={(event) =>
+                  onValueChange={(unit_price) =>
                     setForm((value) => ({
                       ...value,
-                      unit_price: event.target.value,
+                      unit_price,
                     }))
                   }
                 />
@@ -1338,10 +1336,7 @@ export function V46CatalogManager() {
             className="w-full max-w-lg border border-border bg-white p-5"
             onSubmit={submitStockAdjustment}
           >
-            <h2
-              id="stock-adjustment-title"
-              className="font-bold text-marine"
-            >
+            <h2 id="stock-adjustment-title" className="font-bold text-marine">
               Penyesuaian stok: {stockAdjustment.product.name}
             </h2>
             <div className="mt-4 grid gap-3">
@@ -1375,31 +1370,28 @@ export function V46CatalogManager() {
                     : "Gunakan nilai negatif untuk mengurangi stok."
                 }
               >
-                <Input
+                <FormattedNumberInput
                   id="stock-adjustment-delta"
-                  type="number"
-                  inputMode="decimal"
-                  min={
-                    stockAdjustment.adjustment_type === "RESTOCK"
-                      ? "0.01"
-                      : undefined
+                  allowDecimal
+                  maxDecimals={2}
+                  allowNegative={
+                    stockAdjustment.adjustment_type === "CORRECTION"
                   }
-                  step="0.01"
                   value={stockAdjustment.quantity_delta}
-                  onChange={(event) =>
+                  onValueChange={(quantity_delta) =>
                     setStockAdjustment((current) =>
-                      current
-                        ? { ...current, quantity_delta: event.target.value }
-                        : current,
+                      current ? { ...current, quantity_delta } : current,
                     )
                   }
                   required
                 />
               </Field>
               <p className="border border-border bg-[#f7f9fb] px-3 py-2 text-sm text-marine tabular-nums">
-                Stok saat ini {currentStock.toFixed(2)} {stockAdjustment.product.unit}
+                Stok saat ini {currentStock.toFixed(2)}{" "}
+                {stockAdjustment.product.unit}
                 <span aria-hidden="true"> → </span>
-                Stok setelah penyesuaian {previewStock.toFixed(2)} {stockAdjustment.product.unit}
+                Stok setelah penyesuaian {previewStock.toFixed(2)}{" "}
+                {stockAdjustment.product.unit}
               </p>
               <Field
                 id="stock-adjustment-reason"
@@ -1414,7 +1406,9 @@ export function V46CatalogManager() {
                   maxLength={250}
                   onChange={(event) =>
                     setStockAdjustment((current) =>
-                      current ? { ...current, reason: event.target.value } : current,
+                      current
+                        ? { ...current, reason: event.target.value }
+                        : current,
                     )
                   }
                   required

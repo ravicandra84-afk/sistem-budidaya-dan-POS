@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PageSkeleton } from "@/components/ui/data-states";
 import { Field, Input } from "@/components/ui/field";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { PageHeader } from "@/components/page-header";
 import {
   PosReceiptPrint,
@@ -697,18 +698,12 @@ export function LegacyPosPage() {
                         label="Jumlah ikan (ekor)"
                         required
                       >
-                        <Input
+                        <FormattedNumberInput
                           id="pos-quantity"
-                          type="number"
-                          min={1}
-                          max={availableStock}
-                          step={1}
-                          inputMode="numeric"
+                          allowDecimal={false}
                           className="tabular-nums"
                           value={quantityInput}
-                          onChange={(event) =>
-                            updateQuantity(event.target.value)
-                          }
+                          onValueChange={updateQuantity}
                           aria-describedby="pos-quantity-hint"
                         />
                       </Field>
@@ -799,17 +794,12 @@ export function LegacyPosPage() {
                           label="Uang diterima (Rp)"
                           required
                         >
-                          <Input
+                          <FormattedNumberInput
                             id="pos-cash-received"
-                            type="number"
-                            min={totalAmount ?? 0}
-                            step={1}
-                            inputMode="numeric"
+                            allowDecimal={false}
                             className="tabular-nums"
                             value={cashReceivedInput}
-                            onChange={(event) =>
-                              setCashReceivedInput(event.target.value)
-                            }
+                            onValueChange={setCashReceivedInput}
                           />
                         </Field>
                       ) : (

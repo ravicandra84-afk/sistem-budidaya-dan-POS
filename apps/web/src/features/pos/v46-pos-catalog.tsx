@@ -38,6 +38,7 @@ import {
   PageSkeleton,
 } from "@/components/ui/data-states";
 import { Field, Input, Select } from "@/components/ui/field";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import {
   PosReceiptPrint,
   type PosReceiptData,
@@ -1099,18 +1100,15 @@ export function V46PosCatalog() {
                               htmlFor={`allocation-${id}`}
                             >
                               Jumlah ekor
-                              <Input
+                              <FormattedNumberInput
                                 id={`allocation-${id}`}
-                                type="number"
-                                min={0}
-                                max={stock}
-                                step={1}
+                                allowDecimal={false}
                                 value={batchQuantities[id] ?? ""}
                                 disabled={selectedProductOutOfStock}
-                                onChange={(event) =>
+                                onValueChange={(quantity) =>
                                   setBatchQuantities((current) => ({
                                     ...current,
-                                    [id]: event.target.value,
+                                    [id]: quantity,
                                   }))
                                 }
                               />
@@ -1143,15 +1141,13 @@ export function V46PosCatalog() {
                       label={`Jumlah barang (${selectedProduct.unit})`}
                       required
                     >
-                      <Input
+                      <FormattedNumberInput
                         id="pos-quantity"
-                        type="number"
-                        min={0.01}
-                        max={selectedProductStock || undefined}
-                        step="0.01"
+                        allowDecimal
+                        maxDecimals={2}
                         value={quantity}
                         disabled={selectedProductOutOfStock}
-                        onChange={(event) => setQuantity(event.target.value)}
+                        onValueChange={setQuantity}
                       />
                     </Field>
                   ) : null}
@@ -1297,16 +1293,13 @@ export function V46PosCatalog() {
               {paymentMethod === "cash" ? (
                 <div className="space-y-2">
                   <Field id="pos-cash" label="Uang diterima" required>
-                    <Input
+                    <FormattedNumberInput
                       id="pos-cash"
-                      type="number"
-                      min={0}
-                      step="0.01"
+                      allowDecimal
+                      maxDecimals={2}
                       value={cashReceived}
                       disabled={cart.length === 0}
-                      onChange={(event) =>
-                        changeCashReceived(event.target.value)
-                      }
+                      onValueChange={changeCashReceived}
                     />
                   </Field>
                   <Button
