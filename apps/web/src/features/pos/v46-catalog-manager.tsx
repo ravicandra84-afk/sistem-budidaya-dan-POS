@@ -1,13 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Archive, Pencil, Plus, RefreshCw, Search } from "lucide-react";
 import {
+  FISH_SIZES,
+  POS_ERROR_CODES,
+  adjustProductStockSchema,
+  createProductCategorySchema,
   createProductSchema,
+  updateProductCategorySchema,
   updateProductSchema,
+  type AdjustProductStockInput,
   type ProductTrackingMode,
 } from "@pfi/shared";
 import { useAuth } from "@/features/auth/auth-provider";
+import type { SpeciesItem } from "@/features/receiving/types";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { generateUuidV4 } from "@/lib/uuid";
 import { formatPosRupiah, formatRupiah } from "@/lib/format";
@@ -54,7 +61,29 @@ interface ListData<T> {
   };
 }
 
-const emptyForm = {
+type ProductForm = {
+  category_id: string;
+  sku: string;
+  name: string;
+  tracking_mode: ProductTrackingMode;
+  species: string;
+  size_label: string;
+  variant_label: string;
+  unit: string;
+  unit_price: string;
+  stock_quantity: string | number | null;
+};
+
+type StockAdjustmentForm = {
+  product: Product;
+  adjustment_type: "RESTOCK" | "CORRECTION";
+  quantity_delta: string;
+  reason: string;
+};
+
+type StockAdjustmentAttempt = { fingerprint: string; key: string };
+
+const emptyForm: ProductForm = {
   category_id: "",
   sku: "",
   name: "",
@@ -64,7 +93,7 @@ const emptyForm = {
   variant_label: "",
   unit: "ekor",
   unit_price: "",
-  stock_quantity: "",
+  stock_quantity: null,
 };
 
 const emptyCategoryForm = {
@@ -73,17 +102,12 @@ const emptyCategoryForm = {
   requires_batch: false,
 };
 
-const batchSpeciesOptions = ["Gurame Hitam", "Lele", "Nila", "Patin"];
-const batchSizeOptions = [
-  "2-4 cm",
-  "3-5 cm",
-  "4-6 cm",
-  "5-7 cm",
-  "7-9 cm",
-  "9-11 cm",
-  "10-12 cm",
-  ">12 cm",
-];
+const categoryHasActiveProductsCode = POS_ERROR_CODES.find(
+  (errorCode) => errorCode === "CATEGORY_HAS_ACTIVE_PRODUCTS",
+);
+const categoryInactiveCode = POS_ERROR_CODES.find(
+  (errorCode) => errorCode === "CATEGORY_INACTIVE",
+);
 
 function normalizeBatchSpecies(value: string): string {
   return value.trim().replace(/\s+/g, " ");
@@ -102,8 +126,22 @@ export function V46CatalogManager() {
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [categoryStatus, setCategoryStatus] = useState<"active" | "archived">(
+    "active",
+  );
+  const [productStatus, setProductStatus] = useState<"active" | "archived">(
+    "active",
+  );
   const [editing, setEditing] = useState<Product | null>(null);
-  const [form, setForm] = useState(emptyForm);
+  // State editor dipisahkan agar nilai form selalu mengikuti kategori dan mode produk.
+  const [productEditorOpen, setProductEditorOpen] = useState(false);
+  const [form, setForm] = useState<ProductForm>(emptyForm);
+  const [speciesOptions, setSpeciesOptions] = useState<SpeciesItem[]>([]);
+  const [speciesLoading, setSpeciesLoading] = useState(false);
+  const [speciesError, setSpeciesError] = useState("");
+  const [speciesReload, setSpeciesReload] = useState(0);
+  const [speciesCustom, setSpeciesCustom] = useState(false);
+  const [sizeCustom, setSizeCustom] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
   const [categoryEditorOpen, setCategoryEditorOpen] = useState(false);
@@ -111,6 +149,11 @@ export function V46CatalogManager() {
   const [categoryForm, setCategoryForm] = useState(emptyCategoryForm);
   const [categorySaving, setCategorySaving] = useState(false);
   const [categoryError, setCategoryError] = useState("");
+  const [stockAdjustment, setStockAdjustment] =
+    useState<StockAdjustmentForm | null>(null);
+  const [stockAdjustmentSaving, setStockAdjustmentSaving] = useState(false);
+  const [stockAdjustmentError, setStockAdjustmentError] = useState("");
+  const stockAdjustmentAttempt = useRef<StockAdjustmentAttempt | null>(null);
 
   const canManage =
     session?.user.role === "Owner" ||
@@ -122,12 +165,18 @@ export function V46CatalogManager() {
     setLoading(true);
     setError("");
     Promise.all([
-      apiRequest<ListData<Category>>("/pos/categories?page=1&limit=100", {
-        token: session.accessToken,
-      }),
-      apiRequest<ListData<Product>>("/pos/products?page=1&limit=100", {
-        token: session.accessToken,
-      }),
+      apiRequest<ListData<Category>>(
+        "/pos/categories?page=1&limit=100&include_inactive=true",
+        {
+          token: session.accessToken,
+        },
+      ),
+      apiRequest<ListData<Product>>(
+        "/pos/products?page=1&limit=100&include_inactive=true",
+        {
+          token: session.accessToken,
+        },
+      ),
     ])
       .then(([categoryResponse, productResponse]) => {
         if (!active) return;
@@ -149,6 +198,48 @@ export function V46CatalogManager() {
       active = false;
     };
   }, [reload, session]);
+
+  useEffect(() => {
+    if (!productEditorOpen || !session) return;
+    let active = true;
+    setSpeciesLoading(true);
+    setSpeciesError("");
+    apiRequest<SpeciesItem[]>("/fish-species", { token: session.accessToken })
+      .then((response) => {
+        if (active) setSpeciesOptions(response.data);
+      })
+      .catch((caught) => {
+        if (active) {
+          setSpeciesError(
+            caught instanceof ApiClientError
+              ? caught.message
+              : "Daftar spesies tidak dapat dimuat.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setSpeciesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [productEditorOpen, session, speciesReload]);
+
+  useEffect(() => {
+    if (!productEditorOpen || !form.species.trim()) return;
+    setSpeciesCustom(
+      !speciesOptions.some(
+        (species) =>
+          normalizeBatchSpecies(species.species_name) ===
+          normalizeBatchSpecies(form.species),
+      ),
+    );
+  }, [form.species, productEditorOpen, speciesOptions]);
+
+  useEffect(() => {
+    if (!productEditorOpen || !form.size_label.trim()) return;
+    setSizeCustom(!FISH_SIZES.some((size) => size === form.size_label));
+  }, [form.size_label, productEditorOpen]);
 
   function openCreateCategory() {
     setEditingCategory(null);
@@ -172,10 +263,16 @@ export function V46CatalogManager() {
     if (!session || !canManage || categorySaving) return;
     const name = categoryForm.name.trim();
     const code = categoryForm.code.trim().toUpperCase();
-    if (!name || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(code)) {
-      setCategoryError(
-        "Nama wajib diisi dan kode harus berformat HURUF-ANGKA.",
-      );
+    const categoryPayload = {
+      name,
+      code: code || undefined,
+      requires_batch: categoryForm.requires_batch,
+    };
+    const parsedCategory = editingCategory
+      ? updateProductCategorySchema.safeParse(categoryPayload)
+      : createProductCategorySchema.safeParse(categoryPayload);
+    if (!parsedCategory.success) {
+      setCategoryError("Periksa nama kategori dan format kode jika diisi.");
       return;
     }
 
@@ -190,11 +287,7 @@ export function V46CatalogManager() {
           method: editingCategory ? "PATCH" : "POST",
           token: session.accessToken,
           headers: { "Idempotency-Key": generateUuidV4() },
-          body: JSON.stringify({
-            name,
-            code,
-            requires_batch: categoryForm.requires_batch,
-          }),
+          body: JSON.stringify(parsedCategory.data),
         },
       );
       setCategoryEditorOpen(false);
@@ -204,7 +297,9 @@ export function V46CatalogManager() {
     } catch (caught) {
       setCategoryError(
         caught instanceof ApiClientError
-          ? caught.message
+          ? caught.code === categoryHasActiveProductsCode
+            ? "Kategori tidak dapat diarsipkan karena masih memiliki produk aktif. Arsipkan produk terkait terlebih dahulu."
+            : caught.message
           : "Kategori belum dapat disimpan.",
       );
     } finally {
@@ -236,7 +331,9 @@ export function V46CatalogManager() {
     } catch (caught) {
       setCategoryError(
         caught instanceof ApiClientError
-          ? caught.message
+          ? caught.code === categoryHasActiveProductsCode
+            ? "Kategori tidak dapat diarsipkan karena masih memiliki produk aktif. Arsipkan produk terkait terlebih dahulu."
+            : caught.message
           : "Status kategori belum dapat diperbarui.",
       );
     } finally {
@@ -246,15 +343,24 @@ export function V46CatalogManager() {
 
   function openCreate() {
     setEditing(null);
+    const defaultCategory = categories.find((category) => category.is_active);
+    const requiresBatch = defaultCategory?.requires_batch ?? true;
     setForm({
       ...emptyForm,
-      category_id: categories.find((category) => category.is_active)?.id ?? "",
+      category_id: defaultCategory?.id ?? "",
+      tracking_mode: requiresBatch ? "BATCH_TRACKED" : "NON_BATCH",
+      unit: requiresBatch ? "ekor" : "",
+      stock_quantity: requiresBatch ? null : 0,
     });
+    setProductEditorOpen(true);
+    setSpeciesCustom(false);
+    setSizeCustom(false);
     setActionError("");
   }
 
   function openEdit(product: Product) {
     setEditing(product);
+    setProductEditorOpen(true);
     setForm({
       category_id: product.category_id,
       sku: product.sku,
@@ -266,9 +372,20 @@ export function V46CatalogManager() {
       unit: product.tracking_mode === "BATCH_TRACKED" ? "ekor" : product.unit,
       unit_price: String(product.unit_price),
       stock_quantity:
-        product.stock_quantity === null ? "" : String(product.stock_quantity),
+        product.stock_quantity === null ? null : String(product.stock_quantity),
     });
+    setSpeciesCustom(false);
+    setSizeCustom(false);
     setActionError("");
+  }
+
+  function closeProductEditor() {
+    setProductEditorOpen(false);
+    setEditing(null);
+    setForm(emptyForm);
+    setActionError("");
+    setSpeciesCustom(false);
+    setSizeCustom(false);
   }
 
   async function saveProduct() {
@@ -297,7 +414,9 @@ export function V46CatalogManager() {
     }
     if (
       form.tracking_mode === "NON_BATCH" &&
-      (form.stock_quantity === "" || Number(form.stock_quantity) < 0)
+      (form.stock_quantity === "" ||
+        form.stock_quantity === null ||
+        Number(form.stock_quantity) < 0)
     ) {
       setActionError(
         "Produk non-batch memerlukan stok awal yang tidak negatif.",
@@ -307,7 +426,7 @@ export function V46CatalogManager() {
 
     const payload = {
       category_id: form.category_id,
-      sku: form.sku.trim(),
+      sku: form.sku.trim() || undefined,
       name: form.name.trim(),
       tracking_mode: form.tracking_mode,
       species:
@@ -321,9 +440,15 @@ export function V46CatalogManager() {
       variant_label: form.variant_label.trim() || null,
       unit: form.tracking_mode === "BATCH_TRACKED" ? "ekor" : form.unit.trim(),
       unit_price: unitPrice,
-      stock_quantity:
-        form.tracking_mode === "NON_BATCH" ? Number(form.stock_quantity) : null,
-      is_active: true,
+      ...(editing && form.tracking_mode === "NON_BATCH"
+        ? {}
+        : {
+            stock_quantity:
+              form.tracking_mode === "NON_BATCH"
+                ? Number(form.stock_quantity)
+                : null,
+          }),
+      is_active: editing?.is_active ?? true,
     };
     const parsedProduct = editing
       ? updateProductSchema.safeParse(payload)
@@ -345,13 +470,14 @@ export function V46CatalogManager() {
           body: JSON.stringify(parsedProduct.data),
         },
       );
-      setEditing(null);
-      setForm(emptyForm);
+      closeProductEditor();
       setReload((value) => value + 1);
     } catch (caught) {
       setActionError(
         caught instanceof ApiClientError
-          ? caught.message
+          ? caught.code === categoryInactiveCode
+            ? "Produk tidak dapat diaktifkan karena kategorinya masih diarsipkan. Aktifkan kategori terkait terlebih dahulu."
+            : caught.message
           : "Produk belum dapat disimpan.",
       );
     } finally {
@@ -382,6 +508,152 @@ export function V46CatalogManager() {
     }
   }
 
+  async function restoreProduct(product: Product) {
+    if (!session || !canManage || saving) return;
+    setSaving(true);
+    setActionError("");
+    try {
+      await apiRequest(`/pos/products/${product.id}`, {
+        method: "PATCH",
+        token: session.accessToken,
+        headers: { "Idempotency-Key": generateUuidV4() },
+        body: JSON.stringify({ is_active: true }),
+      });
+      setReload((value) => value + 1);
+    } catch (caught) {
+      setActionError(
+        caught instanceof ApiClientError
+          ? caught.code === categoryInactiveCode
+            ? "Produk tidak dapat diaktifkan karena kategorinya masih diarsipkan. Aktifkan kategori terkait terlebih dahulu."
+            : caught.message
+          : "Produk belum dapat diaktifkan kembali.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openStockAdjustment(product: Product) {
+    stockAdjustmentAttempt.current = null;
+    setStockAdjustment({
+      product,
+      adjustment_type: "RESTOCK",
+      quantity_delta: "",
+      reason: "",
+    });
+    setStockAdjustmentError("");
+  }
+
+  function closeStockAdjustment() {
+    if (stockAdjustmentSaving) return;
+    setStockAdjustment(null);
+    setStockAdjustmentError("");
+    stockAdjustmentAttempt.current = null;
+  }
+
+  async function submitStockAdjustment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || !stockAdjustment || stockAdjustmentSaving) return;
+    const inputDelta = Number(stockAdjustment.quantity_delta);
+    const quantityDelta = Number.isFinite(inputDelta)
+      ? Math.round(inputDelta * 100) / 100
+      : 0;
+    const payload: AdjustProductStockInput = {
+      adjustment_type: stockAdjustment.adjustment_type,
+      quantity_delta: quantityDelta,
+      reason: stockAdjustment.reason.trim(),
+    };
+    const parsedAdjustment = adjustProductStockSchema.safeParse(payload);
+    const stockAfter =
+      Math.round(
+        ((stockAdjustment.product.stock_quantity ?? 0) + quantityDelta) * 100,
+      ) / 100;
+    if (
+      !parsedAdjustment.success ||
+      quantityDelta === 0 ||
+      stockAfter < 0 ||
+      (stockAdjustment.adjustment_type === "RESTOCK" && quantityDelta < 0)
+    ) {
+      setStockAdjustmentError(
+        stockAfter < 0
+          ? "Stok setelah penyesuaian tidak boleh kurang dari nol."
+          : "Isi jumlah perubahan yang valid dan alasan 3–250 karakter.",
+      );
+      return;
+    }
+
+    const fingerprint = JSON.stringify(parsedAdjustment.data);
+    // UUID yang sama dipakai untuk retry selama isi payload tidak berubah.
+    if (stockAdjustmentAttempt.current?.fingerprint !== fingerprint) {
+      stockAdjustmentAttempt.current = {
+        fingerprint,
+        key: generateUuidV4(),
+      };
+    }
+
+    setStockAdjustmentSaving(true);
+    setStockAdjustmentError("");
+    try {
+      await apiRequest(
+        `/pos/products/${stockAdjustment.product.id}/stock-adjustments`,
+        {
+          method: "POST",
+          token: session.accessToken,
+          headers: {
+            "Idempotency-Key": stockAdjustmentAttempt.current.key,
+          },
+          body: JSON.stringify(parsedAdjustment.data),
+        },
+      );
+      setStockAdjustment(null);
+      stockAdjustmentAttempt.current = null;
+      setReload((value) => value + 1);
+    } catch (caught) {
+      setStockAdjustmentError(
+        caught instanceof ApiClientError
+          ? caught.message
+          : "Penyesuaian stok belum dapat disimpan.",
+      );
+    } finally {
+      setStockAdjustmentSaving(false);
+    }
+  }
+
+  function changeProductCategory(categoryId: string) {
+    const nextCategory = categories.find(
+      (category) => category.id === categoryId,
+    );
+    setForm((current) => {
+      const currentCategory = categories.find(
+        (category) => category.id === current.category_id,
+      );
+      if (!nextCategory) return { ...current, category_id: categoryId };
+      const requiresBatch = nextCategory.requires_batch;
+      const modeChanged =
+        current.tracking_mode !==
+        (requiresBatch ? "BATCH_TRACKED" : "NON_BATCH");
+      const categoryModeChanged =
+        currentCategory !== undefined &&
+        currentCategory.requires_batch !== requiresBatch;
+      if (!modeChanged && !categoryModeChanged) {
+        return { ...current, category_id: categoryId };
+      }
+
+      // Saat kategori berganti mode, buang nilai kondisional dari mode sebelumnya.
+      return {
+        ...current,
+        category_id: categoryId,
+        tracking_mode: requiresBatch ? "BATCH_TRACKED" : "NON_BATCH",
+        species: "",
+        size_label: "",
+        unit: requiresBatch ? "ekor" : "",
+        stock_quantity: requiresBatch ? null : 0,
+      };
+    });
+    setSpeciesCustom(false);
+    setSizeCustom(false);
+  }
+
   const filtered = products.filter((product) => {
     const matchesSearch =
       `${product.sku} ${product.name} ${product.species ?? ""}`
@@ -389,8 +661,23 @@ export function V46CatalogManager() {
         .includes(search.toLowerCase());
     const matchesCategory =
       !categoryFilter || product.category_id === categoryFilter;
-    return product.is_active && matchesSearch && matchesCategory;
+    return (
+      product.is_active === (productStatus === "active") &&
+      matchesSearch &&
+      matchesCategory
+    );
   });
+  const visibleCategories = categories.filter(
+    (category) => category.is_active === (categoryStatus === "active"),
+  );
+  const currentStock = stockAdjustment?.product.stock_quantity ?? 0;
+  const enteredDelta = Number(stockAdjustment?.quantity_delta ?? "");
+  const roundedDelta = Number.isFinite(enteredDelta)
+    ? Math.round(enteredDelta * 100) / 100
+    : 0;
+  // Preview mengikuti presisi dua desimal yang dipakai untuk kuantitas stok.
+  const previewStock =
+    Math.round((currentStock + roundedDelta) * 100) / 100;
 
   return (
     <div>
@@ -446,19 +733,43 @@ export function V46CatalogManager() {
         </Button>
       </section>
 
+      {actionError && !productEditorOpen ? (
+        <p className="mb-4 border border-danger/30 bg-red-50 px-3 py-2 text-sm text-danger" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+
       {canManage ? (
         <section className="mb-6 border-y border-border bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
             <h2 className="font-bold text-marine">Kategori produk</h2>
-            <Button
-              type="button"
-              variant="secondary"
-              className="min-h-11"
-              onClick={openCreateCategory}
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              Tambah kategori
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex min-h-11 items-center gap-1"
+                aria-label="Filter status kategori"
+              >
+                {(["active", "archived"] as const).map((status) => (
+                  <Button
+                    key={status}
+                    type="button"
+                    variant={categoryStatus === status ? "primary" : "secondary"}
+                    aria-pressed={categoryStatus === status}
+                    onClick={() => setCategoryStatus(status)}
+                  >
+                    {status === "active" ? "Aktif" : "Diarsipkan"}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-11"
+                onClick={openCreateCategory}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                Tambah kategori
+              </Button>
+            </div>
           </div>
           {categoryEditorOpen ? (
             <div className="border-b border-border bg-[#f7f9fb] px-4 py-4">
@@ -478,7 +789,7 @@ export function V46CatalogManager() {
                     }
                   />
                 </Field>
-                <Field id="category-code" label="Kode" required>
+                <Field id="category-code" label="Kode kategori">
                   <Input
                     id="category-code"
                     value={categoryForm.code}
@@ -488,6 +799,7 @@ export function V46CatalogManager() {
                         code: event.target.value.toUpperCase(),
                       }))
                     }
+                    placeholder="Kosongkan untuk dibuat otomatis oleh sistem"
                   />
                 </Field>
                 <label className="flex min-h-11 items-center gap-2 text-sm text-marine sm:col-span-2">
@@ -563,7 +875,7 @@ export function V46CatalogManager() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {categories.map((category) => (
+                {visibleCategories.map((category) => (
                   <tr key={category.id}>
                     <td className="px-4 py-3 font-semibold text-marine">
                       {category.name}
@@ -595,19 +907,19 @@ export function V46CatalogManager() {
                           onClick={() => void toggleCategoryActive(category)}
                         >
                           <Archive className="size-4" aria-hidden="true" />
-                          {category.is_active ? "Arsip" : "Aktifkan"}
+                          {category.is_active ? "Arsipkan" : "Aktifkan Kembali"}
                         </Button>
                       </div>
                     </td>
                   </tr>
                 ))}
-                {!loading && categories.length === 0 ? (
+                {!loading && visibleCategories.length === 0 ? (
                   <tr>
                     <td
                       colSpan={5}
                       className="px-4 py-6 text-center text-slate-500"
                     >
-                      Belum ada kategori produk.
+                      Tidak ada kategori pada status ini.
                     </td>
                   </tr>
                 ) : null}
@@ -616,6 +928,23 @@ export function V46CatalogManager() {
           </div>
         </section>
       ) : null}
+
+      <div
+        className="mb-4 flex min-h-11 items-center gap-1"
+        aria-label="Filter status produk"
+      >
+        {(["active", "archived"] as const).map((status) => (
+          <Button
+            key={status}
+            type="button"
+            variant={productStatus === status ? "primary" : "secondary"}
+            aria-pressed={productStatus === status}
+            onClick={() => setProductStatus(status)}
+          >
+            {status === "active" ? "Aktif" : "Diarsipkan"}
+          </Button>
+        ))}
+      </div>
 
       {loading ? <TableSkeleton /> : null}
       {!loading && error ? (
@@ -627,7 +956,11 @@ export function V46CatalogManager() {
       {!loading && !error && filtered.length === 0 ? (
         <EmptyState
           title="Produk tidak ditemukan"
-          description="Tambah produk baru atau ubah filter pencarian."
+          description={
+            productStatus === "archived"
+              ? "Tidak ada produk diarsipkan yang sesuai dengan filter."
+              : "Tambah produk baru atau ubah filter pencarian."
+          }
         />
       ) : null}
 
@@ -683,21 +1016,45 @@ export function V46CatalogManager() {
                   {canManage ? (
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-2">
-                        <Button
-                          variant="secondary"
-                          type="button"
-                          onClick={() => openEdit(product)}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          variant="danger"
-                          type="button"
-                          onClick={() => void archiveProduct(product)}
-                        >
-                          <Archive className="size-4" />
-                          Arsip
-                        </Button>
+                        {product.is_active ? (
+                          <>
+                            <Button
+                              variant="secondary"
+                              type="button"
+                              onClick={() => openEdit(product)}
+                            >
+                              <Pencil className="size-4" aria-hidden="true" />
+                              Ubah
+                            </Button>
+                            {product.tracking_mode === "NON_BATCH" ? (
+                              <Button
+                                variant="secondary"
+                                type="button"
+                                onClick={() => openStockAdjustment(product)}
+                              >
+                                <Plus className="size-4" aria-hidden="true" />
+                                Tambah / Koreksi Stok
+                              </Button>
+                            ) : null}
+                            <Button
+                              variant="danger"
+                              type="button"
+                              onClick={() => void archiveProduct(product)}
+                            >
+                              <Archive className="size-4" aria-hidden="true" />
+                              Arsipkan
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void restoreProduct(product)}
+                          >
+                            Aktifkan Kembali
+                          </Button>
+                        )}
                       </div>
                     </td>
                   ) : null}
@@ -708,7 +1065,7 @@ export function V46CatalogManager() {
         </section>
       ) : null}
 
-      {editing || form.category_id || actionError ? (
+      {productEditorOpen ? (
         <div
           className="fixed inset-0 z-50 grid place-items-center bg-marine/35 p-4"
           role="dialog"
@@ -718,18 +1075,31 @@ export function V46CatalogManager() {
             <h2 className="font-bold text-marine">
               {editing ? "Edit produk" : "Tambah produk"}
             </h2>
+            {speciesError ? (
+              <div
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 border border-danger/30 bg-red-50 px-3 py-2 text-sm text-danger"
+                role="alert"
+              >
+                <span>{speciesError}</span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setSpeciesReload((value) => value + 1)}
+                >
+                  Coba lagi
+                </Button>
+              </div>
+            ) : null}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <Field id="product-category" label="Kategori">
+              <Field id="product-category" label="Kategori" required>
                 <Select
                   id="product-category"
                   value={form.category_id}
                   onChange={(event) =>
-                    setForm((value) => ({
-                      ...value,
-                      category_id: event.target.value,
-                    }))
+                    changeProductCategory(event.target.value)
                   }
                 >
+                  <option value="">Pilih kategori</option>
                   {categories
                     .filter((category) => category.is_active)
                     .map((category) => (
@@ -739,40 +1109,27 @@ export function V46CatalogManager() {
                     ))}
                 </Select>
               </Field>
-              <Field id="product-mode" label="Mode pelacakan">
+              <Field
+                id="product-mode"
+                label="Mode pelacakan (ditentukan kategori)"
+              >
                 <Select
                   id="product-mode"
                   value={form.tracking_mode}
-                  onChange={(event) => {
-                    const trackingMode = event.target
-                      .value as ProductTrackingMode;
-                    setForm((value) => ({
-                      ...value,
-                      tracking_mode: trackingMode,
-                      unit:
-                        trackingMode === "BATCH_TRACKED"
-                          ? "ekor"
-                          : value.unit.toLowerCase() === "ekor"
-                            ? "kg"
-                            : value.unit,
-                      stock_quantity:
-                        trackingMode === "BATCH_TRACKED"
-                          ? ""
-                          : value.stock_quantity,
-                    }));
-                  }}
+                  disabled
                 >
                   <option value="BATCH_TRACKED">Batch ikan</option>
                   <option value="NON_BATCH">Barang umum</option>
                 </Select>
               </Field>
-              <Field id="product-sku" label="SKU">
+              <Field id="product-sku" label="SKU produk">
                 <Input
                   id="product-sku"
                   value={form.sku}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, sku: event.target.value }))
                   }
+                  placeholder="Kosongkan untuk dibuat otomatis oleh sistem"
                 />
               </Field>
               <Field id="product-name" label="Nama produk">
@@ -800,51 +1157,104 @@ export function V46CatalogManager() {
               {form.tracking_mode === "BATCH_TRACKED" ? (
                 <>
                   <Field id="product-species" label="Jenis ikan">
-                    <Input
+                    <Select
                       id="product-species"
-                      list="batch-species-options"
-                      value={form.species}
-                      onChange={(event) =>
-                        setForm((value) => ({
-                          ...value,
-                          species: event.target.value,
-                        }))
-                      }
-                    />
-                    <datalist id="batch-species-options">
-                      {batchSpeciesOptions.map((species) => (
-                        <option key={species} value={species} />
+                      value={speciesCustom ? "__custom__" : form.species}
+                      disabled={speciesLoading}
+                      onChange={(event) => {
+                        if (event.target.value === "__custom__") {
+                          setSpeciesCustom(true);
+                          setForm((value) => ({ ...value, species: "" }));
+                        } else {
+                          setSpeciesCustom(false);
+                          setForm((value) => ({
+                            ...value,
+                            species: event.target.value,
+                          }));
+                        }
+                      }}
+                    >
+                      <option value="">
+                        {speciesLoading ? "Memuat spesies…" : "Pilih spesies"}
+                      </option>
+                      {speciesOptions.map((species) => (
+                        <option key={species.id} value={species.species_name}>
+                          {species.species_name}
+                        </option>
                       ))}
-                    </datalist>
+                      <option value="__custom__">Tambah baru...</option>
+                    </Select>
+                    {speciesCustom ? (
+                      <Input
+                        aria-label="Nama spesies baru"
+                        value={form.species}
+                        onChange={(event) =>
+                          setForm((value) => ({
+                            ...value,
+                            species: event.target.value,
+                          }))
+                        }
+                        placeholder="Masukkan nama spesies"
+                      />
+                    ) : null}
                   </Field>
                   <Field id="product-size" label="Ukuran ikan">
-                    <Input
+                    <Select
                       id="product-size"
-                      list="batch-size-options"
-                      value={form.size_label}
-                      onChange={(event) =>
-                        setForm((value) => ({
-                          ...value,
-                          size_label: event.target.value,
-                        }))
-                      }
-                      placeholder="3-5 cm"
-                    />
-                    <datalist id="batch-size-options">
-                      {batchSizeOptions.map((size) => (
-                        <option key={size} value={size} />
+                      value={sizeCustom ? "__custom__" : form.size_label}
+                      onChange={(event) => {
+                        if (event.target.value === "__custom__") {
+                          setSizeCustom(true);
+                          setForm((value) => ({ ...value, size_label: "" }));
+                        } else {
+                          setSizeCustom(false);
+                          setForm((value) => ({
+                            ...value,
+                            size_label: event.target.value,
+                          }));
+                        }
+                      }}
+                    >
+                      <option value="">Pilih ukuran</option>
+                      {FISH_SIZES.map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
                       ))}
-                    </datalist>
+                      <option value="__custom__">Tambah baru...</option>
+                    </Select>
+                    {sizeCustom ? (
+                      <Input
+                        aria-label="Ukuran ikan baru"
+                        value={form.size_label}
+                        onChange={(event) =>
+                          setForm((value) => ({
+                            ...value,
+                            size_label: event.target.value,
+                          }))
+                        }
+                        placeholder="Contoh: 3-5 cm"
+                      />
+                    ) : null}
                   </Field>
                 </>
               ) : (
-                <Field id="product-stock" label="Stok barang">
+                <Field
+                  id="product-stock"
+                  label={editing ? "Stok saat ini" : "Stok awal barang"}
+                  {...(editing
+                    ? {
+                        hint: "Stok hanya dapat diubah melalui penyesuaian stok beraudit.",
+                      }
+                    : {})}
+                >
                   <Input
                     id="product-stock"
                     type="number"
                     min={0}
                     step="0.01"
-                    value={form.stock_quantity}
+                    value={form.stock_quantity ?? ""}
+                    readOnly={Boolean(editing)}
                     onChange={(event) =>
                       setForm((value) => ({
                         ...value,
@@ -901,11 +1311,7 @@ export function V46CatalogManager() {
               <Button
                 variant="secondary"
                 type="button"
-                onClick={() => {
-                  setEditing(null);
-                  setForm(emptyForm);
-                  setActionError("");
-                }}
+                onClick={closeProductEditor}
               >
                 Batal
               </Button>
@@ -918,6 +1324,133 @@ export function V46CatalogManager() {
               </Button>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {stockAdjustment ? (
+        <div
+          className="fixed inset-0 z-[60] grid place-items-center bg-marine/35 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="stock-adjustment-title"
+        >
+          <form
+            className="w-full max-w-lg border border-border bg-white p-5"
+            onSubmit={submitStockAdjustment}
+          >
+            <h2
+              id="stock-adjustment-title"
+              className="font-bold text-marine"
+            >
+              Penyesuaian stok: {stockAdjustment.product.name}
+            </h2>
+            <div className="mt-4 grid gap-3">
+              <Field id="stock-adjustment-type" label="Jenis penyesuaian">
+                <Select
+                  id="stock-adjustment-type"
+                  value={stockAdjustment.adjustment_type}
+                  onChange={(event) =>
+                    setStockAdjustment((current) =>
+                      current
+                        ? {
+                            ...current,
+                            adjustment_type: event.target.value as
+                              | "RESTOCK"
+                              | "CORRECTION",
+                          }
+                        : current,
+                    )
+                  }
+                >
+                  <option value="RESTOCK">Penambahan Stok Masuk</option>
+                  <option value="CORRECTION">Koreksi Stok</option>
+                </Select>
+              </Field>
+              <Field
+                id="stock-adjustment-delta"
+                label="Jumlah perubahan"
+                hint={
+                  stockAdjustment.adjustment_type === "RESTOCK"
+                    ? "Masukkan jumlah positif."
+                    : "Gunakan nilai negatif untuk mengurangi stok."
+                }
+              >
+                <Input
+                  id="stock-adjustment-delta"
+                  type="number"
+                  inputMode="decimal"
+                  min={
+                    stockAdjustment.adjustment_type === "RESTOCK"
+                      ? "0.01"
+                      : undefined
+                  }
+                  step="0.01"
+                  value={stockAdjustment.quantity_delta}
+                  onChange={(event) =>
+                    setStockAdjustment((current) =>
+                      current
+                        ? { ...current, quantity_delta: event.target.value }
+                        : current,
+                    )
+                  }
+                  required
+                />
+              </Field>
+              <p className="border border-border bg-[#f7f9fb] px-3 py-2 text-sm text-marine tabular-nums">
+                Stok saat ini {currentStock.toFixed(2)} {stockAdjustment.product.unit}
+                <span aria-hidden="true"> → </span>
+                Stok setelah penyesuaian {previewStock.toFixed(2)} {stockAdjustment.product.unit}
+              </p>
+              <Field
+                id="stock-adjustment-reason"
+                label="Alasan penyesuaian"
+                hint="Wajib 3–250 karakter."
+                required
+              >
+                <Input
+                  id="stock-adjustment-reason"
+                  value={stockAdjustment.reason}
+                  minLength={3}
+                  maxLength={250}
+                  onChange={(event) =>
+                    setStockAdjustment((current) =>
+                      current ? { ...current, reason: event.target.value } : current,
+                    )
+                  }
+                  required
+                />
+              </Field>
+            </div>
+            {stockAdjustmentError ? (
+              <p className="mt-3 text-sm text-danger" role="alert">
+                {stockAdjustmentError}
+              </p>
+            ) : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={stockAdjustmentSaving}
+                onClick={closeStockAdjustment}
+              >
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  stockAdjustmentSaving ||
+                  roundedDelta === 0 ||
+                  previewStock < 0 ||
+                  (stockAdjustment.adjustment_type === "RESTOCK" &&
+                    roundedDelta < 0) ||
+                  stockAdjustment.reason.trim().length < 3 ||
+                  stockAdjustment.reason.trim().length > 250
+                }
+              >
+                {stockAdjustmentSaving ? "Menyimpan…" : "Simpan penyesuaian"}
+              </Button>
+            </div>
+          </form>
         </div>
       ) : null}
     </div>
