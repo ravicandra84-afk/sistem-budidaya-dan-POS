@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import type {
+  AdjustProductStockInput,
   CreateProductCategoryInput,
   CreateProductInput,
   ProductCatalogListQuery,
@@ -46,12 +47,17 @@ function normalizeCatalogMatchValue(value: string): string {
   return value
     .trim()
     .toLowerCase()
+    .replace(/\s+/g, " ")
     .replace(/\s*-\s*/g, "-");
 }
 
 function legacyFishProductSku(speciesCode: string, fishSize: string): string {
   const sizeCode = fishSize.toUpperCase().replace(/[^A-Z0-9]+/g, "-");
   return `FISH-${speciesCode.toUpperCase()}-${sizeCode}`;
+}
+
+function normalizeProductText(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
 }
 
 @Injectable()
@@ -67,9 +73,13 @@ export class PosCatalogService {
 
   async listCategories(query: ProductCatalogListQuery, requestId: string) {
     const skip = (query.page - 1) * query.limit;
+    const where: Prisma.ProductCategoryWhereInput = query.include_inactive
+      ? {}
+      : { isActive: true };
     const [totalItems, categories] = await this.prisma.$transaction([
-      this.prisma.productCategory.count(),
+      this.prisma.productCategory.count({ where }),
       this.prisma.productCategory.findMany({
+        where,
         skip,
         take: query.limit,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -160,11 +170,25 @@ export class PosCatalogService {
     const category = await this.prisma.productCategory.findUnique({
       where: { code: "BENIH-IKAN" },
     });
-    if (!category?.isActive || !category.requiresBatch) {
+    if (!category) {
+      throw new ApiException(
+        HttpStatus.NOT_FOUND,
+        "CATEGORY_NOT_FOUND",
+        "Kategori Benih Ikan tidak ditemukan.",
+      );
+    }
+    if (!category.isActive) {
+      throw new ApiException(
+        HttpStatus.BAD_REQUEST,
+        "CATEGORY_INACTIVE",
+        "Kategori Benih Ikan sedang diarsipkan.",
+      );
+    }
+    if (!category.requiresBatch) {
       throw new ApiException(
         HttpStatus.UNPROCESSABLE_ENTITY,
-        "CATEGORY_NOT_FOUND",
-        "Kategori Benih Ikan tidak aktif.",
+        "CATEGORY_TRACKING_MODE_MISMATCH",
+        "Kategori Benih Ikan harus menggunakan pelacakan batch.",
       );
     }
 
@@ -179,6 +203,35 @@ export class PosCatalogService {
       "PRICE_ALREADY_EXISTS",
       "Harga untuk kombinasi spesies dan ukuran ini sudah tersedia.",
       async (transaction) => {
+        const [lockedCategory] = await transaction.$queryRaw<
+          Array<{ id: string; is_active: boolean; requires_batch: boolean }>
+        >`
+          SELECT "id", "is_active", "requires_batch"
+          FROM "product_categories"
+          WHERE "id" = ${category.id}::uuid
+          FOR UPDATE
+        `;
+        if (!lockedCategory) {
+          throw new ApiException(
+            HttpStatus.NOT_FOUND,
+            "CATEGORY_NOT_FOUND",
+            "Kategori Benih Ikan tidak ditemukan.",
+          );
+        }
+        if (!lockedCategory.is_active) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "CATEGORY_INACTIVE",
+            "Kategori Benih Ikan sedang diarsipkan.",
+          );
+        }
+        if (!lockedCategory.requires_batch) {
+          throw new ApiException(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            "CATEGORY_TRACKING_MODE_MISMATCH",
+            "Kategori Benih Ikan harus menggunakan pelacakan batch.",
+          );
+        }
         await this.assertUniqueActiveBatchProduct(transaction, {
           tracking_mode: "BATCH_TRACKED",
           species: species.speciesName,
@@ -201,10 +254,16 @@ export class PosCatalogService {
             "Harga untuk kombinasi spesies dan ukuran ini sudah tersedia.",
           );
         }
+        const sku = await this.generateUniqueCode(
+          transaction,
+          "products",
+          legacyFishProductSku(species.speciesCode, input.fish_size),
+          "PRD",
+        );
         const product = await transaction.product.create({
           data: {
             categoryId: category.id,
-            sku: legacyFishProductSku(species.speciesCode, input.fish_size),
+            sku,
             name: `${species.speciesName} ${input.fish_size}`,
             trackingMode: "BATCH_TRACKED",
             species: species.speciesName,
@@ -337,10 +396,43 @@ export class PosCatalogService {
       "CATEGORY_ALREADY_EXISTS",
       "Nama atau kode kategori sudah digunakan.",
       async (transaction) => {
+        const normalizedName = input.name.trim().toLowerCase();
+        // Serialize concurrent writes for the same normalized category name.
+        await transaction.$queryRaw`
+          WITH advisory_lock AS MATERIALIZED (
+            SELECT pg_advisory_xact_lock(
+              hashtext(${normalizedName}::text),
+              hashtext('product_categories'::text)
+            )
+          )
+          SELECT true AS locked FROM advisory_lock
+        `;
+        const [duplicateName] = await transaction.$queryRaw<
+          Array<{ id: string }>
+        >`
+          SELECT "id" FROM "product_categories"
+          WHERE LOWER(TRIM("name")) = LOWER(TRIM(${input.name}))
+          LIMIT 1
+        `;
+        if (duplicateName) {
+          throw new ApiException(
+            HttpStatus.CONFLICT,
+            "CATEGORY_ALREADY_EXISTS",
+            "Nama kategori tersebut sudah digunakan.",
+          );
+        }
+        const code =
+          input.code ??
+          (await this.generateUniqueCode(
+            transaction,
+            "product_categories",
+            input.name,
+            "KAT",
+          ));
         const category = await transaction.productCategory.create({
           data: {
             name: input.name,
-            code: input.code,
+            code,
             requiresBatch: input.requires_batch,
             isActive: input.is_active ?? true,
           },
@@ -381,11 +473,20 @@ export class PosCatalogService {
       "CATEGORY_ALREADY_EXISTS",
       "Nama atau kode kategori sudah digunakan.",
       async (transaction) => {
-        await transaction.$queryRaw`
+        const [lockedCategory] = await transaction.$queryRaw<
+          Array<{ id: string }>
+        >`
           SELECT "id" FROM "product_categories"
           WHERE "id" = ${categoryId}::uuid
           FOR UPDATE
         `;
+        if (!lockedCategory) {
+          throw new ApiException(
+            HttpStatus.NOT_FOUND,
+            "CATEGORY_NOT_FOUND",
+            "Kategori tidak ditemukan.",
+          );
+        }
         const current = await transaction.productCategory.findUnique({
           where: { id: categoryId },
         });
@@ -395,6 +496,37 @@ export class PosCatalogService {
             "CATEGORY_NOT_FOUND",
             "Kategori tidak ditemukan.",
           );
+        }
+
+        if (input.name !== undefined) {
+          const [duplicateName] = await transaction.$queryRaw<
+            Array<{ id: string }>
+          >`
+            SELECT "id" FROM "product_categories"
+            WHERE LOWER(TRIM("name")) = LOWER(TRIM(${input.name}))
+              AND "id" <> ${categoryId}::uuid
+            LIMIT 1
+          `;
+          if (duplicateName) {
+            throw new ApiException(
+              HttpStatus.CONFLICT,
+              "CATEGORY_ALREADY_EXISTS",
+              "Nama kategori tersebut sudah digunakan.",
+            );
+          }
+        }
+
+        if (input.is_active === false) {
+          const activeProductCount = await transaction.product.count({
+            where: { categoryId, isActive: true },
+          });
+          if (activeProductCount > 0) {
+            throw new ApiException(
+              HttpStatus.BAD_REQUEST,
+              "CATEGORY_HAS_ACTIVE_PRODUCTS",
+              "Kategori tidak dapat diarsipkan selama masih memiliki produk aktif.",
+            );
+          }
         }
 
         const nextRequiresBatch = input.requires_batch ?? current.requiresBatch;
@@ -446,9 +578,13 @@ export class PosCatalogService {
 
   async listProducts(query: ProductCatalogListQuery, requestId: string) {
     const skip = (query.page - 1) * query.limit;
+    const where: Prisma.ProductWhereInput = query.include_inactive
+      ? {}
+      : { isActive: true };
     const [totalItems, products] = await this.prisma.$transaction([
-      this.prisma.product.count(),
+      this.prisma.product.count({ where }),
       this.prisma.product.findMany({
+        where,
         skip,
         take: query.limit,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -486,20 +622,40 @@ export class PosCatalogService {
       "PRODUCT_ALREADY_EXISTS",
       "SKU atau produk aktif dengan spesies dan ukuran ini sudah digunakan.",
       async (transaction) => {
-        const category = await transaction.productCategory.findUnique({
-          where: { id: input.category_id },
-        });
-        if (!category || !category.isActive) {
+        const [category] = await transaction.$queryRaw<
+          Array<{ id: string; is_active: boolean; requires_batch: boolean }>
+        >`
+          SELECT "id", "is_active", "requires_batch"
+          FROM "product_categories"
+          WHERE "id" = ${input.category_id}::uuid
+          FOR UPDATE
+        `;
+        if (!category) {
           throw new ApiException(
-            HttpStatus.UNPROCESSABLE_ENTITY,
+            HttpStatus.NOT_FOUND,
             "CATEGORY_NOT_FOUND",
             "Kategori aktif tidak ditemukan.",
           );
         }
-        this.assertProductMode(input, category.requiresBatch);
+        if (!category.is_active) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "CATEGORY_INACTIVE",
+            "Produk tidak dapat dibuat di kategori yang diarsipkan.",
+          );
+        }
+        this.assertProductMode(input, category.requires_batch);
         await this.assertUniqueActiveBatchProduct(transaction, input);
+        const sku =
+          input.sku ??
+          (await this.generateUniqueCode(
+            transaction,
+            "products",
+            input.name,
+            "PRD",
+          ));
         const product = await transaction.product.create({
-          data: this.productCreateData(input),
+          data: this.productCreateData({ ...input, sku }),
           include: productInclude,
         });
         await this.recordAudit(
@@ -561,20 +717,35 @@ export class PosCatalogService {
         }
 
         const categoryId = input.category_id ?? current.categoryId;
-        const category = await transaction.productCategory.findUnique({
-          where: { id: categoryId },
-        });
-        if (!category || !category.isActive) {
+        const [category] = await transaction.$queryRaw<
+          Array<{ id: string; is_active: boolean; requires_batch: boolean }>
+        >`
+          SELECT "id", "is_active", "requires_batch"
+          FROM "product_categories"
+          WHERE "id" = ${categoryId}::uuid
+          FOR UPDATE
+        `;
+        if (!category) {
           throw new ApiException(
-            HttpStatus.UNPROCESSABLE_ENTITY,
+            HttpStatus.NOT_FOUND,
             "CATEGORY_NOT_FOUND",
             "Kategori aktif tidak ditemukan.",
+          );
+        }
+        if (
+          !category.is_active &&
+          (input.is_active === true || categoryId !== current.categoryId)
+        ) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "CATEGORY_INACTIVE",
+            "Produk tidak dapat diaktifkan atau dipindahkan ke kategori yang diarsipkan.",
           );
         }
         const merged = this.mergeProduct(current, input);
         this.assertPriceInRange(merged.unit_price, merged.tracking_mode);
         this.assertBatchUnit(merged.tracking_mode, merged.unit);
-        this.assertProductMode(merged, category.requiresBatch);
+        this.assertProductMode(merged, category.requires_batch);
         await this.assertUniqueActiveBatchProduct(
           transaction,
           merged,
@@ -599,6 +770,126 @@ export class PosCatalogService {
           this.mapProduct(updated),
         );
         return this.mapProduct(updated);
+      },
+    );
+  }
+
+  async adjustProductStock(
+    productId: string,
+    actor: AuthenticatedUser,
+    input: AdjustProductStockInput,
+    idempotencyKey: string | undefined,
+    request: RequestWithId,
+  ) {
+    const endpoint = `/api/v1/pos/products/${productId}/stock-adjustments`;
+    return this.mutate(
+      actor,
+      idempotencyKey,
+      endpoint,
+      { product_id: productId, ...input },
+      request,
+      200,
+      "Stok produk berhasil disesuaikan.",
+      "PRODUCT_ALREADY_EXISTS",
+      "Penyesuaian stok tidak dapat diproses.",
+      async (transaction) => {
+        const [lockedProduct] = await transaction.$queryRaw<
+          Array<{ id: string }>
+        >`
+          SELECT "id" FROM "products"
+          WHERE "id" = ${productId}::uuid
+          FOR UPDATE
+        `;
+        if (!lockedProduct) {
+          throw new ApiException(
+            HttpStatus.NOT_FOUND,
+            "PRODUCT_NOT_FOUND",
+            "Produk tidak ditemukan.",
+          );
+        }
+        const product = await transaction.product.findUnique({
+          where: { id: productId },
+        });
+        if (!product) {
+          throw new ApiException(
+            HttpStatus.NOT_FOUND,
+            "PRODUCT_NOT_FOUND",
+            "Produk tidak ditemukan.",
+          );
+        }
+        if (!product.isActive) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "PRODUCT_NOT_ACTIVE",
+            "Stok produk yang diarsipkan tidak dapat disesuaikan.",
+          );
+        }
+        if (
+          product.trackingMode !== "NON_BATCH" ||
+          product.stockQuantity === null
+        ) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "INVALID_PAYLOAD",
+            "Penyesuaian stok hanya berlaku untuk produk NON_BATCH.",
+          );
+        }
+
+        const quantityDelta = new Prisma.Decimal(
+          input.quantity_delta.toString(),
+        ).toDecimalPlaces(2);
+        if (
+          quantityDelta.isZero() ||
+          (input.adjustment_type === "RESTOCK" && !quantityDelta.isPositive())
+        ) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "INVALID_PAYLOAD",
+            "Delta RESTOCK harus positif dan delta tidak boleh nol setelah pembulatan.",
+          );
+        }
+        const stockBefore = product.stockQuantity;
+        const stockAfter = stockBefore.plus(quantityDelta);
+        if (stockAfter.isNegative()) {
+          throw new ApiException(
+            HttpStatus.BAD_REQUEST,
+            "INVALID_PAYLOAD",
+            "Penyesuaian tidak boleh membuat stok menjadi negatif.",
+          );
+        }
+
+        const updated = await transaction.product.update({
+          where: { id: productId },
+          data: { stockQuantity: stockAfter },
+          include: productInclude,
+        });
+        // Use the existing allowed audit action and store the adjustment detail in the snapshot.
+        await this.recordAudit(
+          transaction,
+          actor,
+          request,
+          "UPDATE_PRODUCT",
+          "products",
+          productId,
+          { stock_quantity: stockBefore.toFixed(2) },
+          {
+            product_id: productId,
+            adjustment_type: input.adjustment_type,
+            stock_before: stockBefore.toFixed(2),
+            quantity_delta: quantityDelta.toFixed(2),
+            stock_after: stockAfter.toFixed(2),
+            reason: input.reason,
+          },
+          input.reason,
+        );
+        return {
+          ...this.mapProduct(updated),
+          adjustment_type: input.adjustment_type,
+          stock_before: stockBefore.toFixed(2),
+          quantity_delta: quantityDelta.toFixed(2),
+          stock_after: stockAfter.toFixed(2),
+          reason: input.reason,
+        };
       },
     );
   }
@@ -857,6 +1148,7 @@ export class PosCatalogService {
     entityId: string,
     oldValues: Prisma.InputJsonValue | null,
     newValues: Prisma.InputJsonValue | null,
+    reason: string | null = null,
   ) {
     await transaction.auditLog.create({
       data: {
@@ -867,9 +1159,50 @@ export class PosCatalogService {
         entityId,
         oldValues: oldValues ?? Prisma.JsonNull,
         newValues: newValues ?? Prisma.JsonNull,
+        reason,
         ipAddress: request.socket.remoteAddress?.slice(0, 45) ?? null,
       },
     });
+  }
+
+  private async generateUniqueCode(
+    transaction: Prisma.TransactionClient,
+    table: "product_categories" | "products",
+    baseText: string,
+    fallbackPrefix: "KAT" | "PRD",
+  ): Promise<string> {
+    const tableIdentifier =
+      table === "product_categories"
+        ? Prisma.raw('"product_categories"')
+        : Prisma.raw('"products"');
+    const columnIdentifier =
+      table === "product_categories"
+        ? Prisma.raw('"code"')
+        : Prisma.raw('"sku"');
+    const cleanedBase = baseText
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40)
+      .replace(/-+$/g, "");
+    const base = cleanedBase || fallbackPrefix;
+
+    // Include archived rows when allocating stable unique codes.
+    for (let suffixNumber = 1; ; suffixNumber += 1) {
+      const suffix = suffixNumber === 1 ? "" : `-${suffixNumber}`;
+      const prefix = base.slice(0, Math.max(1, 40 - suffix.length));
+      const candidate = `${prefix}${suffix}`;
+      const [row] = await transaction.$queryRaw<Array<{ taken: boolean }>>(
+        Prisma.sql`
+          SELECT EXISTS (
+            SELECT 1 FROM ${tableIdentifier}
+            WHERE ${columnIdentifier} = ${candidate}
+          ) AS "taken"
+        `,
+      );
+      if (!row?.taken) return candidate;
+    }
   }
 
   private assertProductMode(
@@ -942,8 +1275,12 @@ export class PosCatalogService {
     ) {
       return;
     }
-    const species = product.species?.trim();
-    const size = product.size_label?.trim();
+    const species = product.species
+      ? normalizeProductText(product.species)
+      : undefined;
+    const size = product.size_label
+      ? normalizeProductText(product.size_label).replace(/\s*-\s*/g, "-")
+      : undefined;
     if (!species || !size) return;
 
     // Lock the normalized key while returning a Prisma-readable scalar, not PostgreSQL void.
@@ -966,8 +1303,11 @@ export class PosCatalogService {
         SELECT "id" FROM "products"
         WHERE "tracking_mode" = 'BATCH_TRACKED'
           AND "is_active" = true
-          AND LOWER(TRIM("species")) = LOWER(TRIM(${species}))
-          AND LOWER(TRIM("size_label")) = LOWER(TRIM(${size}))
+          AND LOWER(REGEXP_REPLACE(TRIM("species"), '[[:space:]]+', ' ', 'g')) = LOWER(${species})
+          AND LOWER(REGEXP_REPLACE(
+            REGEXP_REPLACE(TRIM("size_label"), '[[:space:]]*-[[:space:]]*', '-', 'g'),
+            '[[:space:]]+', ' ', 'g'
+          )) = LOWER(${size})
           ${exclusion}
         LIMIT 1
       `,
@@ -1003,7 +1343,7 @@ export class PosCatalogService {
   }
 
   private productCreateData(
-    input: CreateProductInput,
+    input: CreateProductInput & { sku: string },
     includeVariantLabel = true,
   ) {
     return {
@@ -1011,8 +1351,14 @@ export class PosCatalogService {
       sku: input.sku,
       name: input.name,
       trackingMode: input.tracking_mode,
-      species: input.species,
-      sizeLabel: input.size_label,
+      species:
+        input.tracking_mode === "BATCH_TRACKED" && input.species
+          ? normalizeProductText(input.species)
+          : input.species,
+      sizeLabel:
+        input.tracking_mode === "BATCH_TRACKED" && input.size_label
+          ? normalizeProductText(input.size_label).replace(/\s*-\s*/g, "-")
+          : input.size_label,
       ...(includeVariantLabel
         ? { variantLabel: input.variant_label?.trim() || null }
         : {}),
@@ -1032,7 +1378,7 @@ export class PosCatalogService {
   private mergeProduct(
     current: ProductWithCategory,
     input: UpdateProductInput,
-  ): CreateProductInput {
+  ): CreateProductInput & { sku: string } {
     return {
       category_id: input.category_id ?? current.categoryId,
       sku: input.sku ?? current.sku,
@@ -1047,10 +1393,7 @@ export class PosCatalogService {
           : input.variant_label,
       unit: input.unit ?? current.unit,
       unit_price: input.unit_price ?? current.unitPrice.toNumber(),
-      stock_quantity:
-        input.stock_quantity === undefined
-          ? (current.stockQuantity?.toNumber() ?? null)
-          : input.stock_quantity,
+      stock_quantity: current.stockQuantity?.toNumber() ?? null,
       is_active: input.is_active ?? current.isActive,
     };
   }
@@ -1105,7 +1448,10 @@ export class PosCatalogService {
     };
   }
 
-  private pagination(query: ProductCatalogListQuery, totalItems: number) {
+  private pagination(
+    query: Pick<ProductCatalogListQuery, "page" | "limit">,
+    totalItems: number,
+  ) {
     return {
       page: query.page,
       limit: query.limit,

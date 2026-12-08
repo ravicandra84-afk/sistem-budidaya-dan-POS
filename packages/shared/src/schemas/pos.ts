@@ -108,6 +108,17 @@ function normalizeAliases(
   return normalized;
 }
 
+function normalizeOptionalSlug(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const slug = value
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug || undefined;
+}
+
 const saleBase = {
   batch_id: z.uuid().nullable().optional(),
   batch_allocations: z.array(batchAllocationSchema).min(1).optional(),
@@ -286,28 +297,38 @@ const categoryAliases = {
   isActive: "is_active",
 };
 
-export const createProductCategorySchema = z.preprocess(
-  (value) => normalizeAliases(value, categoryAliases),
+function normalizeCategoryAliases(value: unknown): unknown {
+  const normalized = normalizeAliases(value, categoryAliases);
+  if (
+    typeof normalized !== "object" ||
+    normalized === null ||
+    Array.isArray(normalized)
+  ) {
+    return normalized;
+  }
+  const category = normalized as Record<string, unknown>;
+  return "code" in category
+    ? { ...category, code: normalizeOptionalSlug(category.code) }
+    : normalized;
+}
+
+export const createCategorySchema = z.preprocess(
+  normalizeCategoryAliases,
   z
     .object({
       name: z.string().trim().min(1).max(100),
-      code: z
-        .string()
-        .trim()
-        .min(1)
-        .max(50)
-        .regex(/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/),
+      code: z.string().trim().min(1).max(50).optional(),
       requires_batch: z.boolean(),
       is_active: z.boolean().optional(),
     })
     .strict(),
 );
-export type CreateProductCategoryInput = z.infer<
-  typeof createProductCategorySchema
->;
+export const createProductCategorySchema = createCategorySchema;
+export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
+export type CreateProductCategoryInput = CreateCategoryInput;
 
 export const updateProductCategorySchema = z.preprocess(
-  (value) => normalizeAliases(value, categoryAliases),
+  normalizeCategoryAliases,
   z
     .object(categoryFields)
     .strict()
@@ -329,7 +350,7 @@ const productAliases = {
 
 const productFields = {
   category_id: z.uuid(),
-  sku: z.string().trim().min(1).max(100),
+  sku: z.string().trim().min(1).max(100).optional(),
   name: z.string().trim().min(1).max(255),
   tracking_mode: z.enum(PRODUCT_TRACKING_MODES),
   species: z.string().trim().min(1).max(100).nullable(),
@@ -366,15 +387,16 @@ function normalizeProductAliases(value: unknown): unknown {
   ) {
     return normalized;
   }
-  const product = normalized as Record<string, unknown>;
+  const product = { ...(normalized as Record<string, unknown>) };
+  if ("sku" in product) product.sku = normalizeOptionalSlug(product.sku);
   if (
     product.tracking_mode === "BATCH_TRACKED" &&
     typeof product.unit === "string"
   ) {
     // Batch-tracked units are stored in normalized lowercase form.
-    return { ...product, unit: product.unit.trim().toLowerCase() };
+    product.unit = product.unit.trim().toLowerCase();
   }
-  return normalized;
+  return product;
 }
 
 export const createProductSchema = z.preprocess(
@@ -406,7 +428,6 @@ export const updateProductSchema = z.preprocess(
       variant_label: productFields.variant_label,
       unit: productFields.unit.optional(),
       unit_price: productFields.unit_price.optional(),
-      stock_quantity: productFields.stock_quantity.optional(),
       is_active: productFields.is_active,
     })
     .strict()
@@ -426,11 +447,37 @@ export const productCatalogListQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
+    include_inactive: z.preprocess(
+      (value) => (value === "true" ? true : value === "false" ? false : value),
+      z.boolean().default(false),
+    ),
   })
   .strict();
 export type ProductCatalogListQuery = z.infer<
   typeof productCatalogListQuerySchema
 >;
+
+export const adjustProductStockSchema = z
+  .object({
+    adjustment_type: z.enum(["RESTOCK", "CORRECTION"]),
+    quantity_delta: z
+      .number()
+      .finite()
+      .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8)
+      .refine((value) => Math.round(value * 100) !== 0),
+    reason: z.string().trim().min(3).max(250),
+  })
+  .strict()
+  .superRefine((input, context) => {
+    if (input.adjustment_type === "RESTOCK" && input.quantity_delta <= 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Jumlah restock harus lebih besar dari nol.",
+        path: ["quantity_delta"],
+      });
+    }
+  });
+export type AdjustProductStockInput = z.infer<typeof adjustProductStockSchema>;
 
 export const saleReadinessValueSchema = z.enum(SALE_READINESS_VALUES);
 

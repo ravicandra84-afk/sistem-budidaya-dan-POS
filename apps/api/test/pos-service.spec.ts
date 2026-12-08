@@ -83,6 +83,13 @@ function createService() {
   };
 }
 
+function sqlText(query: unknown): string {
+  if (Array.isArray(query) && query.every((part) => typeof part === "string")) {
+    return query.join("");
+  }
+  return (query as { sql?: string } | null)?.sql ?? "";
+}
+
 function createMultiItemSaleService() {
   const productRows = [
     {
@@ -691,6 +698,563 @@ describe("PosService receipt access", () => {
 });
 
 describe("PosCatalogService sellable catalog", () => {
+  it("blocks category archival while active products remain", async () => {
+    const category = {
+      id: batchId,
+      name: "Benih",
+      code: "BENIH",
+      requiresBatch: true,
+      isActive: true,
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+    };
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([{ id: batchId }]);
+      }
+      return Promise.resolve([]);
+    });
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: {
+        findUnique: jest.fn().mockResolvedValue(category),
+        update: jest.fn(),
+      },
+      product: { count: jest.fn().mockResolvedValue(2) },
+      auditLog: { create: jest.fn() },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+
+    await expect(
+      new PosCatalogService(prisma).updateCategory(
+        batchId,
+        {
+          id: actorId,
+          name: "Owner Test",
+          email: "owner@example.test",
+          role: "Owner",
+        },
+        { is_active: false },
+        "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4",
+        {
+          requestId: "request-category-archive",
+          socket: { remoteAddress: "127.0.0.1" },
+        } as never,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: "CATEGORY_HAS_ACTIVE_PRODUCTS",
+    });
+    expect(transaction.productCategory.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects product creation and reactivation in an inactive category", async () => {
+    const inactiveCategoryRow = {
+      id: batchId,
+      is_active: false,
+      requires_batch: false,
+    };
+    const createQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([inactiveCategoryRow]);
+      }
+      return Promise.resolve([]);
+    });
+    const createTransaction = {
+      $queryRaw: createQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      product: { create: jest.fn() },
+      productCategory: { findUnique: jest.fn() },
+      auditLog: { create: jest.fn() },
+    };
+    const createPrisma = {
+      $transaction: jest.fn(
+        (operation: (tx: typeof createTransaction) => unknown) =>
+          Promise.resolve(operation(createTransaction)),
+      ),
+    } as unknown as PrismaService;
+    const actor: AuthenticatedUser = {
+      id: actorId,
+      name: "Owner Test",
+      email: "owner@example.test",
+      role: "Owner",
+    };
+    const request = {
+      requestId: "request-inactive-category",
+      socket: { remoteAddress: "127.0.0.1" },
+    } as never;
+
+    await expect(
+      new PosCatalogService(createPrisma).createProduct(
+        actor,
+        {
+          category_id: batchId,
+          sku: "PCK-001",
+          name: "Pakan",
+          tracking_mode: "NON_BATCH",
+          species: null,
+          size_label: null,
+          variant_label: null,
+          unit: "kg",
+          unit_price: 100,
+          stock_quantity: 5,
+        },
+        "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5",
+        request,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "CATEGORY_INACTIVE" });
+    expect(createTransaction.product.create).not.toHaveBeenCalled();
+
+    const currentProduct = {
+      id: saleId,
+      categoryId: batchId,
+      sku: "PCK-001",
+      name: "Pakan",
+      trackingMode: "NON_BATCH",
+      species: null,
+      sizeLabel: null,
+      variantLabel: null,
+      unit: "kg",
+      unitPrice: new Prisma.Decimal(100),
+      stockQuantity: new Prisma.Decimal(5),
+      isActive: false,
+      createdAt: new Date("2026-12-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+      category: {
+        id: batchId,
+        name: "Arsip",
+        code: "ARSIP",
+        requiresBatch: false,
+        isActive: false,
+        createdAt: new Date("2026-12-01T00:00:00.000Z"),
+        updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+      },
+    };
+    const updateQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([
+          { id: "f6f6f6f6-f6f6-46f6-86f6-f6f6f6f6f6f6" },
+        ]);
+      }
+      if (sql.includes('FROM "products"') && sql.includes("FOR UPDATE")) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([inactiveCategoryRow]);
+      }
+      return Promise.resolve([]);
+    });
+    const updateTransaction = {
+      $queryRaw: updateQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      product: {
+        findUnique: jest.fn().mockResolvedValue(currentProduct),
+        update: jest.fn(),
+      },
+      productCategory: { findUnique: jest.fn() },
+      auditLog: { create: jest.fn() },
+    };
+    const updatePrisma = {
+      $transaction: jest.fn(
+        (operation: (tx: typeof updateTransaction) => unknown) =>
+          Promise.resolve(operation(updateTransaction)),
+      ),
+    } as unknown as PrismaService;
+    await expect(
+      new PosCatalogService(updatePrisma).updateProduct(
+        saleId,
+        actor,
+        { is_active: true },
+        "a7a7a7a7-a7a7-47a7-87a7-a7a7a7a7a7a7",
+        request,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "CATEGORY_INACTIVE" });
+    expect(updateTransaction.product.update).not.toHaveBeenCalled();
+  });
+
+  it("generates a bounded SKU when blank and skips collisions with archived rows", async () => {
+    let skuLookups = 0;
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([
+          { id: batchId, is_active: true, requires_batch: false },
+        ]);
+      }
+      if (sql.includes("SELECT EXISTS")) {
+        skuLookups += 1;
+        return Promise.resolve([{ taken: skuLookups === 1 }]);
+      }
+      return Promise.resolve([]);
+    });
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: { findUnique: jest.fn() },
+      product: {
+        create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({
+            id: saleId,
+            ...data,
+            unitPrice: data.unitPrice,
+            stockQuantity: data.stockQuantity,
+            createdAt: now,
+            updatedAt: now,
+            category: {
+              id: batchId,
+              name: "Barang Umum",
+              code: "UMUM",
+              requiresBatch: false,
+              isActive: true,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+        ),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+    const actor: AuthenticatedUser = {
+      id: actorId,
+      name: "Owner Test",
+      email: "owner@example.test",
+      role: "Owner",
+    };
+
+    const response = await service.createProduct(
+      actor,
+      {
+        category_id: batchId,
+        name: "Pakan Apung Premium untuk Kolam Pembesaran yang Panjang",
+        tracking_mode: "NON_BATCH",
+        species: null,
+        size_label: null,
+        variant_label: null,
+        unit: "kg",
+        unit_price: 1250,
+        stock_quantity: 10,
+      } as never,
+      "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4",
+      {
+        requestId: "request-generated-sku",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    const createdProduct = response.data as { sku: string };
+    expect(createdProduct.sku).toHaveLength(40);
+    expect(createdProduct.sku).toMatch(/-2$/);
+    const skuQueries = rawQueries.mock.calls
+      .map(([query]) => sqlText(query))
+      .filter((sql) => sql.includes("SELECT EXISTS"));
+    expect(skuQueries).toHaveLength(2);
+    expect(skuQueries[0]).not.toContain('"is_active"');
+    expect(transaction.product.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ sku: createdProduct.sku }),
+      }),
+    );
+  });
+
+  it("uses PRD when a generated SKU has no usable characters", async () => {
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([
+          { id: batchId, is_active: true, requires_batch: false },
+        ]);
+      }
+      if (sql.includes("SELECT EXISTS")) {
+        return Promise.resolve([{ taken: false }]);
+      }
+      return Promise.resolve([]);
+    });
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: { findUnique: jest.fn() },
+      product: {
+        create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({
+            id: saleId,
+            ...data,
+            unitPrice: data.unitPrice,
+            stockQuantity: data.stockQuantity,
+            createdAt: now,
+            updatedAt: now,
+            category: {
+              id: batchId,
+              name: "Barang Umum",
+              code: "UMUM",
+              requiresBatch: false,
+              isActive: true,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+        ),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+
+    const response = await service.createProduct(
+      {
+        id: actorId,
+        name: "Owner Test",
+        email: "owner@example.test",
+        role: "Owner",
+      },
+      {
+        category_id: batchId,
+        sku: undefined,
+        name: "---",
+        tracking_mode: "NON_BATCH",
+        species: null,
+        size_label: null,
+        variant_label: null,
+        unit: "pcs",
+        unit_price: 100,
+        stock_quantity: 1,
+      },
+      "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5",
+      {
+        requestId: "request-generated-sku-fallback",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    expect((response.data as { sku: string }).sku).toBe("PRD");
+  });
+
+  it("generates bounded unique category codes including archived collisions", async () => {
+    let existingCodeLookups = 0;
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return Promise.resolve([{ locked: true }]);
+      }
+      if (sql.includes('LOWER(TRIM("name"))')) return Promise.resolve([]);
+      if (sql.includes("SELECT EXISTS")) {
+        existingCodeLookups += 1;
+        return Promise.resolve([{ taken: existingCodeLookups === 1 }]);
+      }
+      return Promise.resolve([]);
+    });
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: {
+        create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({
+            id: batchId,
+            name: data.name,
+            code: data.code,
+            requiresBatch: data.requiresBatch,
+            isActive: data.isActive,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        ),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+    const actor: AuthenticatedUser = {
+      id: actorId,
+      name: "Owner Test",
+      email: "owner@example.test",
+      role: "Owner",
+    };
+
+    const response = await service.createCategory(
+      actor,
+      {
+        name: "Kategori dengan nama sangat panjang untuk memastikan batas slug dipatuhi",
+        requires_batch: true,
+      },
+      "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4",
+      {
+        requestId: "request-category-code",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    const createdCategory = response.data as { code: string };
+    expect(createdCategory.code).toHaveLength(40);
+    expect(createdCategory.code).toMatch(/-2$/);
+    const uniqueChecks = rawQueries.mock.calls
+      .map(([query]) => sqlText(query))
+      .filter((sql) => sql.includes("SELECT EXISTS"));
+    expect(uniqueChecks).toHaveLength(2);
+    expect(uniqueChecks[0]).not.toContain('"is_active"');
+    expect(transaction.productCategory.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ code: createdCategory.code }),
+      }),
+    );
+  });
+
+  it("uses KAT when a generated category code has no usable characters", async () => {
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return Promise.resolve([{ locked: true }]);
+      }
+      if (sql.includes("SELECT EXISTS"))
+        return Promise.resolve([{ taken: false }]);
+      return Promise.resolve([]);
+    });
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      productCategory: {
+        create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({
+            id: batchId,
+            name: data.name,
+            code: data.code,
+            requiresBatch: data.requiresBatch,
+            isActive: data.isActive,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        ),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+
+    const response = await service.createCategory(
+      {
+        id: actorId,
+        name: "Owner Test",
+        email: "owner@example.test",
+        role: "Owner",
+      },
+      { name: "---", requires_batch: false },
+      "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5",
+      {
+        requestId: "request-category-fallback",
+        socket: { remoteAddress: "127.0.0.1" },
+      } as never,
+    );
+
+    expect((response.data as { code: string }).code).toBe("KAT");
+  });
+
+  it("rejects category names duplicated without regard to case", async () => {
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return Promise.resolve([{ locked: true }]);
+      }
+      if (sql.includes('LOWER(TRIM("name"))')) {
+        return Promise.resolve([{ id: batchId }]);
+      }
+      return Promise.resolve([]);
+    });
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn(),
+      productCategory: { create: jest.fn() },
+      auditLog: { create: jest.fn() },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    const service = new PosCatalogService(prisma);
+
+    await expect(
+      service.createCategory(
+        {
+          id: actorId,
+          name: "Owner Test",
+          email: "owner@example.test",
+          role: "Owner",
+        },
+        { name: "benih ikan", requires_batch: true },
+        "f6f6f6f6-f6f6-46f6-86f6-f6f6f6f6f6f6",
+        {
+          requestId: "request-category-duplicate",
+          socket: { remoteAddress: "127.0.0.1" },
+        } as never,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "CATEGORY_ALREADY_EXISTS" });
+    expect(transaction.productCategory.create).not.toHaveBeenCalled();
+  });
+
   it("serializes and rejects an active duplicate batch product", async () => {
     const rawQueries = jest.fn((query: unknown) => {
       const sql =
@@ -704,6 +1268,14 @@ describe("PosCatalogService sellable catalog", () => {
       }
       if (sql.includes("pg_advisory_xact_lock")) {
         return Promise.resolve([{ locked: true }]);
+      }
+      if (
+        sql.includes('FROM "product_categories"') &&
+        sql.includes("FOR UPDATE")
+      ) {
+        return Promise.resolve([
+          { id: batchId, is_active: true, requires_batch: true },
+        ]);
       }
       if (sql.includes('SELECT "id" FROM "products"')) {
         return Promise.resolve([{ id: saleId }]);
@@ -831,8 +1403,8 @@ describe("PosCatalogService sellable catalog", () => {
       sku: "FISH-NILA-35",
       name: "Nila 3-5 cm",
       trackingMode: "BATCH_TRACKED",
-      species: "Nila",
-      sizeLabel: "3-5 cm",
+      species: " NILA   PUTIH ",
+      sizeLabel: "3 - 5 cm",
       variantLabel: null,
       unit: "ekor",
       unitPrice: new Prisma.Decimal(2500),
@@ -848,7 +1420,7 @@ describe("PosCatalogService sellable catalog", () => {
         batch_id: batchId,
         batch_code: "PFI-BCH-20261201-001",
         entry_date: new Date("2026-12-01T00:00:00.000Z"),
-        species_name: "Nila",
+        species_name: "nila putih",
         fish_size: "3-5 cm",
         current_stock: 20n,
         sale_readiness: "SIAP_JUAL",
@@ -857,7 +1429,7 @@ describe("PosCatalogService sellable catalog", () => {
         batch_id: saleId,
         batch_code: "PFI-BCH-20261202-001",
         entry_date: new Date("2026-12-02T00:00:00.000Z"),
-        species_name: "Nila",
+        species_name: " Nila   Putih ",
         fish_size: "3-5 cm",
         current_stock: 15n,
         sale_readiness: "SIAP_JUAL",
@@ -879,6 +1451,174 @@ describe("PosCatalogService sellable catalog", () => {
     expect(
       response.data.items[0]?.batches.map((batch) => batch.batch_code),
     ).toEqual(["PFI-BCH-20261201-001", "PFI-BCH-20261202-001"]);
+  });
+});
+
+describe("PosCatalogService non-batch stock adjustments", () => {
+  function createAdjustmentHarness(options?: {
+    stock?: string;
+    isActive?: boolean;
+    trackingMode?: "NON_BATCH" | "BATCH_TRACKED";
+  }) {
+    const now = new Date("2026-12-08T00:00:00.000Z");
+    const product = {
+      id: saleId,
+      categoryId: batchId,
+      sku: "PCK-001",
+      name: "Pakan",
+      trackingMode: options?.trackingMode ?? "NON_BATCH",
+      species: null,
+      sizeLabel: null,
+      variantLabel: null,
+      unit: "kg",
+      unitPrice: new Prisma.Decimal(100),
+      stockQuantity: new Prisma.Decimal(options?.stock ?? "5.00"),
+      isActive: options?.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+      category: {
+        id: batchId,
+        name: "Barang Umum",
+        code: "UMUM",
+        requiresBatch: false,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+    const rawQueries = jest.fn((query: unknown) => {
+      const sql = sqlText(query);
+      if (sql.includes('INSERT INTO "idempotency_keys"')) {
+        return Promise.resolve([
+          { id: "f6f6f6f6-f6f6-46f6-86f6-f6f6f6f6f6f6" },
+        ]);
+      }
+      if (sql.includes('FROM "products"') && sql.includes("FOR UPDATE")) {
+        return Promise.resolve([{ id: saleId }]);
+      }
+      return Promise.resolve([]);
+    });
+    const transaction = {
+      $queryRaw: rawQueries,
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      product: {
+        findUnique: jest.fn().mockResolvedValue(product),
+        update: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({ ...product, ...data }),
+        ),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
+    };
+    const prisma = {
+      $transaction: jest.fn((operation: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(operation(transaction)),
+      ),
+    } as unknown as PrismaService;
+    return {
+      service: new PosCatalogService(prisma),
+      transaction,
+      rawQueries,
+    };
+  }
+
+  const actor: AuthenticatedUser = {
+    id: actorId,
+    name: "Owner Test",
+    email: "owner@example.test",
+    role: "Owner",
+  };
+  const request = {
+    requestId: "request-stock-adjustment",
+    socket: { remoteAddress: "127.0.0.1" },
+  } as never;
+
+  it.each([
+    ["RESTOCK", 2.25, "7.25"],
+    ["CORRECTION", -1.5, "3.50"],
+  ] as const)(
+    "applies %s using Decimal and audits the reason",
+    async (adjustmentType, quantityDelta, expectedStock) => {
+      const { service, transaction } = createAdjustmentHarness();
+      const response = await service.adjustProductStock(
+        saleId,
+        actor,
+        {
+          adjustment_type: adjustmentType,
+          quantity_delta: quantityDelta,
+          reason: "Stok opname selesai",
+        },
+        "a7a7a7a7-a7a7-47a7-87a7-a7a7a7a7a7a7",
+        request,
+      );
+
+      expect(transaction.product.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: saleId },
+          data: {
+            stockQuantity: new Prisma.Decimal(expectedStock).toDecimalPlaces(2),
+          },
+        }),
+      );
+      expect(transaction.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: "UPDATE_PRODUCT",
+            entityId: saleId,
+            oldValues: { stock_quantity: "5.00" },
+            newValues: expect.objectContaining({
+              adjustment_type: adjustmentType,
+              stock_before: "5.00",
+              quantity_delta: new Prisma.Decimal(quantityDelta).toFixed(2),
+              stock_after: expectedStock,
+              reason: "Stok opname selesai",
+            }),
+          }),
+        }),
+      );
+      expect(response.data).toMatchObject({
+        stock_after: expectedStock,
+        reason: "Stok opname selesai",
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "zero rounded delta",
+      options: {},
+      input: { adjustment_type: "CORRECTION", quantity_delta: 0.001 },
+      expectedCode: "INVALID_PAYLOAD",
+    },
+    {
+      label: "negative resulting stock",
+      options: { stock: "1.00" },
+      input: { adjustment_type: "CORRECTION", quantity_delta: -1.01 },
+      expectedCode: "INVALID_PAYLOAD",
+    },
+    {
+      label: "archived product",
+      options: { isActive: false },
+      input: { adjustment_type: "RESTOCK", quantity_delta: 1 },
+      expectedCode: "PRODUCT_NOT_ACTIVE",
+    },
+    {
+      label: "batch-tracked product",
+      options: { trackingMode: "BATCH_TRACKED" },
+      input: { adjustment_type: "RESTOCK", quantity_delta: 1 },
+      expectedCode: "INVALID_PAYLOAD",
+    },
+  ] as const)("rejects $label", async ({ options, input, expectedCode }) => {
+    const { service, transaction } = createAdjustmentHarness(options);
+    await expect(
+      service.adjustProductStock(
+        saleId,
+        actor,
+        { ...input, reason: "Koreksi stok valid" } as never,
+        "b8b8b8b8-b8b8-48b8-88b8-b8b8b8b8b8b8",
+        request,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: expectedCode });
+    expect(transaction.product.update).not.toHaveBeenCalled();
   });
 });
 

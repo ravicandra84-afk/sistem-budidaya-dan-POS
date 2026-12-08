@@ -1,13 +1,16 @@
 import {
   createSaleSchema,
   createSalePriceSchema,
+  createCategorySchema,
   createProductCategorySchema,
   createProductSchema,
+  adjustProductStockSchema,
   PAYMENT_METHODS,
   POS_ERROR_CODES,
   posBatchesListQuerySchema,
   posPricesListQuerySchema,
   posSalesListQuerySchema,
+  productCatalogListQuerySchema,
   updateSalePriceSchema,
   updateProductSchema,
   voidSaleSchema,
@@ -25,6 +28,8 @@ describe("POS shared sale contract", () => {
     expect(POS_ERROR_CODES).toContain("PRICE_CHANGED");
     expect(POS_ERROR_CODES).toContain("PRICE_MISMATCH");
     expect(POS_ERROR_CODES).toContain("INSUFFICIENT_STOCK");
+    expect(POS_ERROR_CODES).toContain("CATEGORY_HAS_ACTIVE_PRODUCTS");
+    expect(POS_ERROR_CODES).toContain("CATEGORY_INACTIVE");
   });
 
   it("accepts multi-item carts with batch allocations or non-batch quantity", () => {
@@ -286,6 +291,113 @@ describe("POS shared sale contract", () => {
     expect(
       posBatchesListQuerySchema.safeParse({
         startDate: "2026-11-20T00:00:00Z",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("POS catalog management contracts", () => {
+  const categoryId = "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1";
+
+  it("allows generated category codes and normalizes supplied codes", () => {
+    expect(
+      createCategorySchema.parse({
+        name: "Kategori Benih",
+        code: "",
+        requires_batch: true,
+      }).code,
+    ).toBeUndefined();
+    expect(
+      createCategorySchema.parse({
+        name: "Kategori Benih",
+        code: "---",
+        requires_batch: true,
+      }).code,
+    ).toBeUndefined();
+    expect(
+      createCategorySchema.parse({
+        name: "Kategori Benih",
+        code: " benih ikan ",
+        requires_batch: true,
+      }).code,
+    ).toBe("BENIH-IKAN");
+    expect(
+      createProductCategorySchema.safeParse({
+        name: "Kategori Benih",
+        requiresBatch: true,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("allows generated SKUs and prevents stock changes in product PATCH", () => {
+    const product = {
+      category_id: categoryId,
+      sku: "---",
+      name: "Pakan Apung",
+      tracking_mode: "NON_BATCH",
+      species: null,
+      size_label: null,
+      unit: "kg",
+      unit_price: 1250.5,
+      stock_quantity: 12.25,
+    };
+    expect(createProductSchema.parse(product).sku).toBeUndefined();
+    expect(
+      createProductSchema.parse({ ...product, sku: "pakan apung 01" }).sku,
+    ).toBe("PAKAN-APUNG-01");
+    expect(updateProductSchema.safeParse({ stock_quantity: 20 }).success).toBe(
+      false,
+    );
+  });
+
+  it("parses inactive filters as actual booleans and defaults false", () => {
+    expect(productCatalogListQuerySchema.parse({})).toMatchObject({
+      include_inactive: false,
+    });
+    expect(
+      productCatalogListQuerySchema.parse({ include_inactive: "true" })
+        .include_inactive,
+    ).toBe(true);
+    expect(
+      productCatalogListQuerySchema.parse({ include_inactive: "false" })
+        .include_inactive,
+    ).toBe(false);
+  });
+
+  it("validates stock adjustments and reason length", () => {
+    expect(
+      adjustProductStockSchema.safeParse({
+        adjustment_type: "RESTOCK",
+        quantity_delta: 2.25,
+        reason: "Barang datang",
+      }).success,
+    ).toBe(true);
+    expect(
+      adjustProductStockSchema.safeParse({
+        adjustment_type: "CORRECTION",
+        quantity_delta: -0.25,
+        reason: "Koreksi stok opname",
+      }).success,
+    ).toBe(true);
+    expect(
+      adjustProductStockSchema.safeParse({
+        adjustment_type: "RESTOCK",
+        quantity_delta: -1,
+        reason: "Retur barang",
+      }).success,
+    ).toBe(false);
+    expect(
+      adjustProductStockSchema.safeParse({
+        adjustment_type: "CORRECTION",
+        quantity_delta: 0.001,
+        reason: "Koreksi stok",
+      }).success,
+    ).toBe(false);
+    expect(
+      adjustProductStockSchema.safeParse({
+        adjustment_type: "RESTOCK",
+        quantity_delta: 1,
+        reason: "no",
       }).success,
     ).toBe(false);
   });

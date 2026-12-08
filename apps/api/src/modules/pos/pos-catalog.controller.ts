@@ -17,6 +17,7 @@ import {
   PRICE_MANAGEMENT_ROLES,
   POS_ROLES,
   SALES_HISTORY_ROLES,
+  adjustProductStockSchema,
   createProductCategorySchema,
   createProductSchema,
   productCatalogListQuerySchema,
@@ -27,6 +28,7 @@ import type {
   CreateProductCategoryInput,
   CreateProductInput,
   ProductCatalogListQuery,
+  AdjustProductStockInput,
   UpdateProductCategoryInput,
   UpdateProductInput,
 } from "@pfi/shared";
@@ -133,6 +135,25 @@ export class PosProductsController {
     @Req() request: RequestWithId,
   ) {
     return this.catalogService.updateProduct(
+      productId,
+      user,
+      input,
+      idempotencyKey,
+      request,
+    );
+  }
+
+  @Post(":product_id/stock-adjustments")
+  @Roles(...PRICE_MANAGEMENT_ROLES)
+  adjustStock(
+    @Param("product_id", new ZodValidationPipe(z.uuid())) productId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(adjustProductStockSchema))
+    input: AdjustProductStockInput,
+    @Req() request: RequestWithId,
+  ) {
+    return this.catalogService.adjustProductStock(
       productId,
       user,
       input,
