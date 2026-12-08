@@ -23,11 +23,7 @@ import { useAuth } from "@/features/auth/auth-provider";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { buildEscPosReceiptBytes } from "@/lib/escpos-receipt";
 import { generateUuidV4 } from "@/lib/uuid";
-import {
-  formatInteger,
-  formatPosRupiah,
-  formatRupiah,
-} from "@/lib/format";
+import { formatInteger, formatPosRupiah, formatRupiah } from "@/lib/format";
 import {
   connectBluetoothPrinter,
   isWebBluetoothSupported,
@@ -433,10 +429,7 @@ export function V46PosCatalog() {
     quantityValid &&
     !submitting;
   const canSubmit =
-    cart.length > 0 &&
-    paymentValid &&
-    !priceReviewRequired &&
-    !submitting;
+    cart.length > 0 && paymentValid && !priceReviewRequired && !submitting;
   const changeDue =
     paymentMethod === "cash" &&
     cart.length > 0 &&
@@ -479,7 +472,10 @@ export function V46PosCatalog() {
       previousAmount !== nextAmount
     ) {
       checkoutAttempt.current = null;
-    } else if (!Number.isFinite(previousAmount) || !Number.isFinite(nextAmount)) {
+    } else if (
+      !Number.isFinite(previousAmount) ||
+      !Number.isFinite(nextAmount)
+    ) {
       if (cashReceived !== value) checkoutAttempt.current = null;
     }
     setCashReceived(value);
@@ -495,11 +491,7 @@ export function V46PosCatalog() {
     const alreadyInCart = cart.some(
       (item) => item.product_id === selectedProduct.id,
     );
-    if (
-      legacyCatalog &&
-      cart.length > 0 &&
-      !alreadyInCart
-    ) {
+    if (legacyCatalog && cart.length > 0 && !alreadyInCart) {
       setCheckoutError(
         "Katalog versi lama hanya mendukung satu produk per transaksi. Muat ulang katalog untuk memakai keranjang multi-produk.",
       );
@@ -514,7 +506,8 @@ export function V46PosCatalog() {
       product_sku: selectedProduct.sku,
       product_name: productName,
       species_name: selectedProduct.species ?? productName,
-      size_label: selectedProduct.size_label ?? selectedProduct.variant_label ?? null,
+      size_label:
+        selectedProduct.size_label ?? selectedProduct.variant_label ?? null,
       unit: selectedProduct.unit,
       tracking_mode: selectedProduct.tracking_mode,
       quantity: quantityNumber,
@@ -545,7 +538,9 @@ export function V46PosCatalog() {
   }
 
   function editCartItem(item: CartItem) {
-    const product = products.find((candidate) => candidate.id === item.product_id);
+    const product = products.find(
+      (candidate) => candidate.id === item.product_id,
+    );
     if (!product) return;
     setSelectedCategoryId(categoryIdForProduct(product));
     setSelectedTypeId(productTypeKey(product));
@@ -690,7 +685,10 @@ export function V46PosCatalog() {
     }
     const fingerprint = JSON.stringify(parsedPayload.data);
     // Retry an unchanged checkout with the same key; payload changes rotate it.
-    if (!checkoutAttempt.current || checkoutAttempt.current.fingerprint !== fingerprint) {
+    if (
+      !checkoutAttempt.current ||
+      checkoutAttempt.current.fingerprint !== fingerprint
+    ) {
       checkoutAttempt.current = { fingerprint, key: generateUuidV4() };
     }
     try {
@@ -754,7 +752,8 @@ export function V46PosCatalog() {
               const fallbackMatches =
                 Number.isFinite(expectedPrice) &&
                 item.expected_unit_price === expectedPrice;
-              const nextPrice = product?.unit_price ??
+              const nextPrice =
+                product?.unit_price ??
                 (fallbackMatches && Number.isFinite(currentPrice)
                   ? currentPrice
                   : item.expected_unit_price);
@@ -1040,7 +1039,9 @@ export function V46PosCatalog() {
                 <>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-bold text-marine">{selectedProduct.name}</p>
+                      <p className="font-bold text-marine">
+                        {selectedProduct.name}
+                      </p>
                       <p className="text-xs text-slate-500">
                         {selectedProduct.tracking_mode === "BATCH_TRACKED"
                           ? `${selectedProduct.species ?? "Ikan"} · ${selectedProduct.size_label ?? "Ukuran tidak tersedia"}`
@@ -1048,7 +1049,9 @@ export function V46PosCatalog() {
                       </p>
                     </div>
                     <span className="text-xs font-semibold text-slate-500">
-                      {cart.some((item) => item.product_id === selectedProduct.id)
+                      {cart.some(
+                        (item) => item.product_id === selectedProduct.id,
+                      )
                         ? "Mengubah item"
                         : "Item baru"}
                     </span>
@@ -1175,7 +1178,10 @@ export function V46PosCatalog() {
                 </p>
               )}
 
-              <section className="border-t border-border pt-4" aria-label="Keranjang belanja">
+              <section
+                className="border-t border-border pt-4"
+                aria-label="Keranjang belanja"
+              >
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="font-bold text-marine">Keranjang</h3>
                   <span className="text-xs tabular-nums text-slate-500">
@@ -1210,7 +1216,8 @@ export function V46PosCatalog() {
                               </p>
                             ) : null}
                             <p className="mt-1 text-xs tabular-nums text-slate-600">
-                              {formatRupiah(item.expected_unit_price)} × {formatQuantity(item.quantity)} {item.unit}
+                              {formatRupiah(item.expected_unit_price)} ×{" "}
+                              {formatQuantity(item.quantity)} {item.unit}
                             </p>
                             <p className="mt-1 text-sm font-bold tabular-nums text-marine">
                               Subtotal {formatRupiah(item.subtotal)}
@@ -1246,7 +1253,9 @@ export function V46PosCatalog() {
               <div className="grid grid-cols-2 gap-3 border-y border-border py-3">
                 <div>
                   <p className="text-xs text-slate-500">Jumlah item</p>
-                  <p className="mt-1 font-bold tabular-nums text-marine">{cart.length}</p>
+                  <p className="mt-1 font-bold tabular-nums text-marine">
+                    {cart.length}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Grand total</p>
@@ -1267,8 +1276,8 @@ export function V46PosCatalog() {
                     }
                   />
                   <span>
-                    Harga berubah. Tinjau harga dan subtotal terbaru di keranjang,
-                    lalu centang untuk mengonfirmasi.
+                    Harga berubah. Tinjau harga dan subtotal terbaru di
+                    keranjang, lalu centang untuk mengonfirmasi.
                   </span>
                 </label>
               ) : null}
@@ -1295,7 +1304,9 @@ export function V46PosCatalog() {
                       step="0.01"
                       value={cashReceived}
                       disabled={cart.length === 0}
-                      onChange={(event) => changeCashReceived(event.target.value)}
+                      onChange={(event) =>
+                        changeCashReceived(event.target.value)
+                      }
                     />
                   </Field>
                   <Button

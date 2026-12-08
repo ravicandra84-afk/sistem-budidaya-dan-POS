@@ -185,8 +185,10 @@ describe("BatchesService computed remaining stock", () => {
       remaining_stock: 42,
     });
     expect(queryRaw).toHaveBeenCalledTimes(2);
-    expect(queryRaw.mock.calls.every(([query]) =>
-      (query as Prisma.Sql).sql.includes('"calculate_batch_stock"'),
-    )).toBe(true);
+    expect(
+      queryRaw.mock.calls.every(([query]) =>
+        (query as Prisma.Sql).sql.includes('"calculate_batch_stock"'),
+      ),
+    ).toBe(true);
   });
 });

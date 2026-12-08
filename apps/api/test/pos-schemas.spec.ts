@@ -70,9 +70,7 @@ describe("POS shared sale contract", () => {
     ).toBe(false);
     expect(
       createSaleSchema.safeParse({
-        items: [
-          { product_id: productId, expected_unit_price: 2500 },
-        ],
+        items: [{ product_id: productId, expected_unit_price: 2500 }],
         payment_method: "transfer",
         transfer_confirmed: true,
       }).success,

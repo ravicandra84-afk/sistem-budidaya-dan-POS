@@ -4,7 +4,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Plus, RefreshCw } from "lucide-react";
-import { FISH_SIZES, batchListQuerySchema, receiveFishSchema } from "@pfi/shared";
+import {
+  FISH_SIZES,
+  batchListQuerySchema,
+  receiveFishSchema,
+} from "@pfi/shared";
 import { Button } from "@/components/ui/button";
 import {
   EmptyState,
@@ -214,7 +218,10 @@ export default function BatchesPage() {
 
     const fingerprint = JSON.stringify(parsed.data);
     // Keep retries idempotent while the submitted form payload is unchanged.
-    if (!receivingAttempt.current || receivingAttempt.current.fingerprint !== fingerprint) {
+    if (
+      !receivingAttempt.current ||
+      receivingAttempt.current.fingerprint !== fingerprint
+    ) {
       receivingAttempt.current = { fingerprint, key: generateUuidV4() };
     }
 
@@ -526,7 +533,10 @@ export default function BatchesPage() {
           >
             <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
               <div>
-                <h2 id="receiving-modal-title" className="text-lg font-bold text-marine">
+                <h2
+                  id="receiving-modal-title"
+                  className="text-lg font-bold text-marine"
+                >
                   Penerimaan ikan baru
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
@@ -549,7 +559,10 @@ export default function BatchesPage() {
                 onRetry={() => setSpeciesReload((value) => value + 1)}
               />
             ) : null}
-            <form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={submitReceiving}>
+            <form
+              className="mt-5 grid gap-4 sm:grid-cols-2"
+              onSubmit={submitReceiving}
+            >
               <Field id="receiving-species" label="Spesies ikan" required>
                 <Select
                   id="receiving-species"
@@ -563,7 +576,9 @@ export default function BatchesPage() {
                   required
                   disabled={speciesLoading || Boolean(speciesError)}
                 >
-                  <option value="">{speciesLoading ? "Memuat spesies…" : "Pilih spesies"}</option>
+                  <option value="">
+                    {speciesLoading ? "Memuat spesies…" : "Pilih spesies"}
+                  </option>
                   {species.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.species_name}
@@ -585,7 +600,9 @@ export default function BatchesPage() {
                 >
                   <option value="">Pilih ukuran</option>
                   {FISH_SIZES.map((size) => (
-                    <option key={size} value={size}>{size}</option>
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
                   ))}
                 </Select>
               </Field>
@@ -604,7 +621,11 @@ export default function BatchesPage() {
                   required
                 />
               </Field>
-              <Field id="receiving-quantity" label="Jumlah ikan (ekor)" required>
+              <Field
+                id="receiving-quantity"
+                label="Jumlah ikan (ekor)"
+                required
+              >
                 <Input
                   id="receiving-quantity"
                   type="number"
@@ -622,7 +643,11 @@ export default function BatchesPage() {
                   required
                 />
               </Field>
-              <Field id="receiving-purchase-capital" label="Modal pembelian (Rp)" required>
+              <Field
+                id="receiving-purchase-capital"
+                label="Modal pembelian (Rp)"
+                required
+              >
                 <Input
                   id="receiving-purchase-capital"
                   inputMode="decimal"
@@ -636,7 +661,11 @@ export default function BatchesPage() {
                   required
                 />
               </Field>
-              <Field id="receiving-shipping-capital" label="Modal pengiriman (Rp)" required>
+              <Field
+                id="receiving-shipping-capital"
+                label="Modal pengiriman (Rp)"
+                required
+              >
                 <Input
                   id="receiving-shipping-capital"
                   inputMode="decimal"
@@ -682,7 +711,10 @@ export default function BatchesPage() {
                 >
                   Batal
                 </Button>
-                <Button type="submit" disabled={receivingSaving || speciesLoading}>
+                <Button
+                  type="submit"
+                  disabled={receivingSaving || speciesLoading}
+                >
                   {receivingSaving ? "Menyimpan…" : "Simpan penerimaan"}
                 </Button>
               </div>

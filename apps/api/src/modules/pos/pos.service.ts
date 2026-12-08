@@ -105,9 +105,7 @@ type MultiProductSaleInput = {
 };
 type LegacySaleInput = {
   batch_id?: string | null | undefined;
-  batch_allocations?:
-    | Array<{ batch_id: string; quantity: number }>
-    | undefined;
+  batch_allocations?: Array<{ batch_id: string; quantity: number }> | undefined;
   product_id?: string | undefined;
   quantity: number;
   expected_unit_price: number;
@@ -613,7 +611,9 @@ export class PosService {
     request: RequestWithId,
     idempotencyRowId: string,
   ): Promise<CachedResponse> {
-    const productIds = [...new Set(input.items.map((item) => item.product_id))].sort();
+    const productIds = [
+      ...new Set(input.items.map((item) => item.product_id)),
+    ].sort();
     // Lock every product in one stable order before inspecting stock or inserting sales.
     const products = await transaction.$queryRaw<LockedProduct[]>(Prisma.sql`
       SELECT "product"."id", "product"."sku", "product"."name",
@@ -631,7 +631,9 @@ export class PosService {
       ORDER BY "product"."id" ASC
       FOR UPDATE OF "product"
     `);
-    const productById = new Map(products.map((product) => [product.id, product]));
+    const productById = new Map(
+      products.map((product) => [product.id, product]),
+    );
     if (productById.size !== productIds.length) {
       throw new ApiException(
         HttpStatus.NOT_FOUND,
@@ -694,7 +696,10 @@ export class PosService {
           );
         }
       } else {
-        if (item.batch_allocations !== undefined || item.quantity === undefined) {
+        if (
+          item.batch_allocations !== undefined ||
+          item.quantity === undefined
+        ) {
           throw new ApiException(
             HttpStatus.BAD_REQUEST,
             "INVALID_PAYLOAD",
@@ -808,7 +813,10 @@ export class PosService {
       });
       const quantity =
         item.quantity ??
-        allocations.reduce((total, allocation) => total + allocation.quantity, 0);
+        allocations.reduce(
+          (total, allocation) => total + allocation.quantity,
+          0,
+        );
       const unitPrice = new Prisma.Decimal(product.unit_price).toNumber();
       const productName =
         nameWithVariant(product.name, product.variant_label) ?? product.name;
@@ -1467,14 +1475,16 @@ export class PosService {
             ),
           batchFishSize:
             firstItem?.size_label ??
-            primarySale.batch?.incomingFish?.fishSize ?? null,
+            primarySale.batch?.incomingFish?.fishSize ??
+            null,
           productName:
             firstItem?.product_name ??
             nameWithVariant(
               primarySale.product?.name ?? null,
               primarySale.product?.variantLabel ?? null,
             ),
-          productSku: firstItem?.product_sku ?? primarySale.product?.sku ?? null,
+          productSku:
+            firstItem?.product_sku ?? primarySale.product?.sku ?? null,
           productUnit: firstItem?.unit ?? primarySale.product?.unit ?? null,
           quantity:
             firstItem?.quantity ??

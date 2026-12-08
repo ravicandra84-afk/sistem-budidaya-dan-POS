@@ -55,7 +55,9 @@ function formatSaleQuantity(quantity: number): string {
 function batchLabels(sale: PosSale): string[] {
   const groupedBatchCodes =
     sale.items?.flatMap((item) =>
-      (item.batch_allocations ?? []).map((allocation) => allocation.batch_code ?? ""),
+      (item.batch_allocations ?? []).map(
+        (allocation) => allocation.batch_code ?? "",
+      ),
     ) ?? [];
   const codes = [...new Set(groupedBatchCodes.filter(Boolean))];
   return codes.length > 0 ? codes : sale.batch_code ? [sale.batch_code] : [];
@@ -311,36 +313,55 @@ export default function PosSalesPage() {
                         {batchLabels(sale).length > 0 ? (
                           <ul className="space-y-1">
                             {batchLabels(sale).map((batchCode) => (
-                              <li key={batchCode} className="font-mono text-xs tabular-nums text-slate-700">
+                              <li
+                                key={batchCode}
+                                className="font-mono text-xs tabular-nums text-slate-700"
+                              >
                                 {batchCode}
                               </li>
                             ))}
                           </ul>
-                        ) : <span className="text-slate-500">—</span>}
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-3.5">
                         {sale.items?.length ? (
                           <ul className="space-y-2">
                             {sale.items.map((item, itemIndex) => (
-                              <li key={`${item.product_id ?? item.product_name}-${itemIndex}`}>
+                              <li
+                                key={`${item.product_id ?? item.product_name}-${itemIndex}`}
+                              >
                                 <p className="font-semibold text-marine">
-                                  {item.product_name ?? item.species_name ?? sale.species_name}
+                                  {item.product_name ??
+                                    item.species_name ??
+                                    sale.species_name}
                                 </p>
                                 <p className="text-xs text-slate-500">
-                                  {item.size_label ?? "—"} · {formatSaleQuantity(item.quantity)} {item.unit}
+                                  {item.size_label ?? "—"} ·{" "}
+                                  {formatSaleQuantity(item.quantity)}{" "}
+                                  {item.unit}
                                 </p>
                                 <p className="text-xs tabular-nums text-slate-600">
-                                  {formatRupiah(item.unit_price)} × {formatSaleQuantity(item.quantity)} = {formatRupiah(item.subtotal)}
+                                  {formatRupiah(item.unit_price)} ×{" "}
+                                  {formatSaleQuantity(item.quantity)} ={" "}
+                                  {formatRupiah(item.subtotal)}
                                 </p>
                               </li>
                             ))}
                           </ul>
                         ) : (
                           <>
-                            <p className="font-semibold text-marine">{sale.species_name}</p>
-                            <p className="mt-0.5 text-xs text-slate-500">{sale.fish_size ?? "—"}</p>
+                            <p className="font-semibold text-marine">
+                              {sale.species_name}
+                            </p>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              {sale.fish_size ?? "—"}
+                            </p>
                             <p className="mt-1 text-xs tabular-nums text-slate-600">
-                              {formatSaleQuantity(sale.quantity)} {sale.unit ?? "ekor"} · {formatPosRupiah(sale.unit_price)}
+                              {formatSaleQuantity(sale.quantity)}{" "}
+                              {sale.unit ?? "ekor"} ·{" "}
+                              {formatPosRupiah(sale.unit_price)}
                             </p>
                           </>
                         )}
@@ -348,7 +369,9 @@ export default function PosSalesPage() {
                       <td className="whitespace-nowrap px-3 py-3.5 text-right tabular-nums font-bold text-marine">
                         {sale.items?.length
                           ? formatRupiah(sale.grand_total ?? sale.total_amount)
-                          : formatPosRupiah(sale.grand_total ?? sale.total_amount)}
+                          : formatPosRupiah(
+                              sale.grand_total ?? sale.total_amount,
+                            )}
                       </td>
                       <td className="px-3 py-3.5">
                         {sale.payment_method === "cash" ? "Tunai" : "Transfer"}
@@ -384,8 +407,15 @@ export default function PosSalesPage() {
                       {sale.items?.length ? (
                         <ul className="mt-2 space-y-1">
                           {sale.items.map((item, itemIndex) => (
-                            <li key={`${item.product_id ?? item.product_name}-${itemIndex}`} className="text-xs text-slate-700">
-                              {item.product_name ?? item.species_name ?? sale.species_name} · {formatSaleQuantity(item.quantity)} {item.unit} · {formatRupiah(item.subtotal)}
+                            <li
+                              key={`${item.product_id ?? item.product_name}-${itemIndex}`}
+                              className="text-xs text-slate-700"
+                            >
+                              {item.product_name ??
+                                item.species_name ??
+                                sale.species_name}{" "}
+                              · {formatSaleQuantity(item.quantity)} {item.unit}{" "}
+                              · {formatRupiah(item.subtotal)}
                             </li>
                           ))}
                         </ul>
@@ -421,7 +451,9 @@ export default function PosSalesPage() {
                     <SaleValue label="Total transaksi" numeric>
                       {sale.items?.length
                         ? formatRupiah(sale.grand_total ?? sale.total_amount)
-                        : formatPosRupiah(sale.grand_total ?? sale.total_amount)}
+                        : formatPosRupiah(
+                            sale.grand_total ?? sale.total_amount,
+                          )}
                     </SaleValue>
                     <div className="col-span-2 flex justify-end pt-1">
                       <Link

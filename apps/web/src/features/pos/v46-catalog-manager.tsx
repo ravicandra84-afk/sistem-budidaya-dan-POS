@@ -263,8 +263,7 @@ export function V46CatalogManager() {
       species: product.species ?? "",
       size_label: product.size_label ?? "",
       variant_label: product.variant_label ?? "",
-      unit:
-        product.tracking_mode === "BATCH_TRACKED" ? "ekor" : product.unit,
+      unit: product.tracking_mode === "BATCH_TRACKED" ? "ekor" : product.unit,
       unit_price: String(product.unit_price),
       stock_quantity:
         product.stock_quantity === null ? "" : String(product.stock_quantity),
@@ -320,10 +319,7 @@ export function V46CatalogManager() {
           ? normalizeBatchSize(form.size_label)
           : null,
       variant_label: form.variant_label.trim() || null,
-      unit:
-        form.tracking_mode === "BATCH_TRACKED"
-          ? "ekor"
-          : form.unit.trim(),
+      unit: form.tracking_mode === "BATCH_TRACKED" ? "ekor" : form.unit.trim(),
       unit_price: unitPrice,
       stock_quantity:
         form.tracking_mode === "NON_BATCH" ? Number(form.stock_quantity) : null,
@@ -748,7 +744,8 @@ export function V46CatalogManager() {
                   id="product-mode"
                   value={form.tracking_mode}
                   onChange={(event) => {
-                    const trackingMode = event.target.value as ProductTrackingMode;
+                    const trackingMode = event.target
+                      .value as ProductTrackingMode;
                     setForm((value) => ({
                       ...value,
                       tracking_mode: trackingMode,

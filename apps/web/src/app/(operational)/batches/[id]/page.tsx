@@ -166,14 +166,22 @@ export default function BatchDetailPage() {
         ]);
         const products = [...productFirst.data.items];
         const categories = [...categoryFirst.data.items];
-        for (let page = 2; page <= productFirst.data.pagination.totalPages; page++) {
+        for (
+          let page = 2;
+          page <= productFirst.data.pagination.totalPages;
+          page++
+        ) {
           const response = await apiRequest<{ items: CatalogCheckProduct[] }>(
             `/pos/products?page=${page}&limit=100`,
             { token: catalogSession.accessToken },
           );
           products.push(...response.data.items);
         }
-        for (let page = 2; page <= categoryFirst.data.pagination.totalPages; page++) {
+        for (
+          let page = 2;
+          page <= categoryFirst.data.pagination.totalPages;
+          page++
+        ) {
           const response = await apiRequest<{ items: CatalogCheckCategory[] }>(
             `/pos/categories?page=${page}&limit=100`,
             { token: catalogSession.accessToken },
@@ -181,7 +189,9 @@ export default function BatchDetailPage() {
           categories.push(...response.data.items);
         }
         const activeCategoryIds = new Set(
-          categories.filter((category) => category.is_active).map((category) => category.id),
+          categories
+            .filter((category) => category.is_active)
+            .map((category) => category.id),
         );
         const matches = products.some(
           (product) =>

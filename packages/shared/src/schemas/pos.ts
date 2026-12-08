@@ -146,7 +146,7 @@ function normalizeSaleAliases(value: unknown): unknown {
   // Normalize item aliases at the same boundary as legacy sale aliases.
   return {
     ...(normalized as Record<string, unknown>),
-    items: ((normalized as { items: unknown[] }).items).map((item) =>
+    items: (normalized as { items: unknown[] }).items.map((item) =>
       normalizeAliases(item, cartItemAliases),
     ),
   };

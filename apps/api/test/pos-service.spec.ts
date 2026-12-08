@@ -159,12 +159,18 @@ function createMultiItemSaleService() {
     auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
   };
   const prisma = {
-    $transaction: jest.fn((operation: (tx: typeof transactionContext) => unknown) =>
-      Promise.resolve(operation(transactionContext)),
+    $transaction: jest.fn(
+      (operation: (tx: typeof transactionContext) => unknown) =>
+        Promise.resolve(operation(transactionContext)),
     ),
   } as unknown as PrismaService;
 
-  return { service: new PosService(prisma), queryRaw, saleCreate, transactionContext };
+  return {
+    service: new PosService(prisma),
+    queryRaw,
+    saleCreate,
+    transactionContext,
+  };
 }
 
 describe("PosService multi-item checkout", () => {
@@ -250,7 +256,9 @@ describe("PosService checkout group VOID", () => {
           ? query.join("")
           : ((query as { sql?: string } | null)?.sql ?? "");
       if (sql.includes('INSERT INTO "idempotency_keys"')) {
-        return Promise.resolve([{ id: "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5" }]);
+        return Promise.resolve([
+          { id: "e5e5e5e5-e5e5-45e5-85e5-e5e5e5e5e5e5" },
+        ]);
       }
       if (sql.includes('FROM "fish_sales"') && sql.includes('WHERE "id" =')) {
         return Promise.resolve([
@@ -262,7 +270,10 @@ describe("PosService checkout group VOID", () => {
           },
         ]);
       }
-      if (sql.includes('FROM "fish_sales"') && sql.includes('"checkout_group_id"')) {
+      if (
+        sql.includes('FROM "fish_sales"') &&
+        sql.includes('"checkout_group_id"')
+      ) {
         return Promise.resolve(sales);
       }
       if (sql.includes('FROM "products"')) {
@@ -286,8 +297,9 @@ describe("PosService checkout group VOID", () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: "audit-id" }) },
     };
     const prisma = {
-      $transaction: jest.fn((operation: (tx: typeof transactionContext) => unknown) =>
-        Promise.resolve(operation(transactionContext)),
+      $transaction: jest.fn(
+        (operation: (tx: typeof transactionContext) => unknown) =>
+          Promise.resolve(operation(transactionContext)),
       ),
     } as unknown as PrismaService;
     const service = new PosService(prisma);
@@ -348,8 +360,12 @@ describe("PosService sales queries", () => {
     );
 
     expect(queryRaw).toHaveBeenCalledTimes(2);
-    expect(queryRaw.mock.calls[0]![0].join("")).toContain('"sale"."created_at" >=');
-    expect(queryRaw.mock.calls[1]![0].join("")).toContain('"sale_void"."sale_id"');
+    expect(queryRaw.mock.calls[0]![0].join("")).toContain(
+      '"sale"."created_at" >=',
+    );
+    expect(queryRaw.mock.calls[1]![0].join("")).toContain(
+      '"sale_void"."sale_id"',
+    );
     expect(fishSale.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [saleId] } } }),
     );
@@ -682,7 +698,12 @@ describe("PosCatalogService sellable catalog", () => {
           ? query.join("")
           : ((query as { sql?: string } | null)?.sql ?? "");
       if (sql.includes('INSERT INTO "idempotency_keys"')) {
-        return Promise.resolve([{ id: "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4" }]);
+        return Promise.resolve([
+          { id: "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4" },
+        ]);
+      }
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return Promise.resolve([{ locked: true }]);
       }
       if (sql.includes('SELECT "id" FROM "products"')) {
         return Promise.resolve([{ id: saleId }]);
@@ -738,13 +759,21 @@ describe("PosCatalogService sellable catalog", () => {
         } as never,
       ),
     ).rejects.toMatchObject({ status: 409, code: "PRODUCT_ALREADY_EXISTS" });
-    expect(rawQueries.mock.calls.some(([query]) => {
-      const sql =
-        Array.isArray(query) && query.every((part) => typeof part === "string")
-          ? query.join("")
-          : ((query as { sql?: string } | null)?.sql ?? "");
-      return sql.includes("pg_advisory_xact_lock");
-    })).toBe(true);
+    expect(
+      rawQueries.mock.calls.some(([query]) => {
+        const sql =
+          Array.isArray(query) &&
+          query.every((part) => typeof part === "string")
+            ? query.join("")
+            : ((query as { sql?: string } | null)?.sql ?? "");
+        return (
+          sql.includes("pg_advisory_xact_lock") &&
+          sql.includes("hashtext(") &&
+          sql.includes("::text") &&
+          sql.includes("SELECT true AS locked")
+        );
+      }),
+    ).toBe(true);
     expect(transaction.product.create).not.toHaveBeenCalled();
   });
 
@@ -847,10 +876,9 @@ describe("PosCatalogService sellable catalog", () => {
     expect(queryRaw.mock.calls[0]![0].join("")).toContain(
       'ORDER BY "receipt"."entry_date" ASC, "batch"."created_at" ASC, "batch"."id" ASC',
     );
-    expect(response.data.items[0]?.batches.map((batch) => batch.batch_code)).toEqual([
-      "PFI-BCH-20261201-001",
-      "PFI-BCH-20261202-001",
-    ]);
+    expect(
+      response.data.items[0]?.batches.map((batch) => batch.batch_code),
+    ).toEqual(["PFI-BCH-20261201-001", "PFI-BCH-20261202-001"]);
   });
 });
 

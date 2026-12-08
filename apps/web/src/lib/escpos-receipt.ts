@@ -36,7 +36,12 @@ export function buildEscPosReceiptBytes(
         ),
       );
       if (item.size_label || item.product_sku) {
-        appendPair(parts, "Varian", item.size_label ?? item.product_sku ?? "-", width);
+        appendPair(
+          parts,
+          "Varian",
+          item.size_label ?? item.product_sku ?? "-",
+          width,
+        );
       }
       appendPair(
         parts,
@@ -56,7 +61,12 @@ export function buildEscPosReceiptBytes(
       `${formatReceiptQuantity(receipt.quantity)} ${receipt.unit || "ekor"}`,
       width,
     );
-    appendPair(parts, "Harga satuan", formatPosRupiah(receipt.unit_price), width);
+    appendPair(
+      parts,
+      "Harga satuan",
+      formatPosRupiah(receipt.unit_price),
+      width,
+    );
   }
 
   appendLine(parts, "-".repeat(width));

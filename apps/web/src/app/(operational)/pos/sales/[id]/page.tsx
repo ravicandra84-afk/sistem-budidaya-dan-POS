@@ -222,8 +222,10 @@ export default function PosSaleDetailPage() {
       );
       const latestSale = await refreshSale();
       const batchIds = new Set([
-        ...(latestSale?.items?.flatMap((item) =>
-          item.batch_allocations?.map((allocation) => allocation.batch_id) ?? [],
+        ...(latestSale?.items?.flatMap(
+          (item) =>
+            item.batch_allocations?.map((allocation) => allocation.batch_id) ??
+            [],
         ) ?? []),
         ...(latestSale?.batch_id ? [latestSale.batch_id] : []),
       ]);
@@ -239,12 +241,17 @@ export default function PosSaleDetailPage() {
         );
         const latestSale = await refreshSale().catch(() => null);
         const batchIds = new Set([
-          ...(latestSale?.items?.flatMap((item) =>
-            item.batch_allocations?.map((allocation) => allocation.batch_id) ?? [],
+          ...(latestSale?.items?.flatMap(
+            (item) =>
+              item.batch_allocations?.map(
+                (allocation) => allocation.batch_id,
+              ) ?? [],
           ) ?? []),
           ...(latestSale?.batch_id ? [latestSale.batch_id] : []),
         ]);
-        await Promise.all([...batchIds].map((batchId) => refreshBatch(batchId)));
+        await Promise.all(
+          [...batchIds].map((batchId) => refreshBatch(batchId)),
+        );
       } else {
         setActionError(errorMessage(error));
       }
@@ -363,26 +370,32 @@ export default function PosSaleDetailPage() {
                         {item.product_name ?? item.species_name ?? "Produk"}
                       </p>
                       <p className="text-xs text-slate-600">
-                        {item.size_label ?? "—"} · {formatSaleQuantity(item.quantity)} {item.unit}
+                        {item.size_label ?? "—"} ·{" "}
+                        {formatSaleQuantity(item.quantity)} {item.unit}
                       </p>
                       {item.batch_allocations?.length ? (
                         <ul className="mt-1 text-xs text-slate-600">
                           {item.batch_allocations.map((allocation) => (
                             <li key={allocation.batch_id}>
-                              {allocation.batch_code ?? allocation.batch_id}: {formatInteger(allocation.quantity)} ekor
+                              {allocation.batch_code ?? allocation.batch_id}:{" "}
+                              {formatInteger(allocation.quantity)} ekor
                             </li>
                           ))}
                         </ul>
                       ) : null}
                       <p className="mt-1 text-sm tabular-nums text-slate-700">
-                        {formatRupiah(item.unit_price)} × {formatSaleQuantity(item.quantity)} = {formatRupiah(item.subtotal)}
+                        {formatRupiah(item.unit_price)} ×{" "}
+                        {formatSaleQuantity(item.quantity)} ={" "}
+                        {formatRupiah(item.subtotal)}
                       </p>
                     </article>
                   ))}
                 </div>
               ) : (
                 <>
-                  <SaleValue label="Kode batch" mono>{sale.batch_code}</SaleValue>
+                  <SaleValue label="Kode batch" mono>
+                    {sale.batch_code}
+                  </SaleValue>
                   <SaleValue label="Spesies / ukuran">
                     {sale.species_name} / {sale.fish_size ?? "—"}
                   </SaleValue>
@@ -510,8 +523,13 @@ export default function PosSaleDetailPage() {
               </h2>
               <ul className="mt-3 divide-y divide-border">
                 {batchSnapshots.map((snapshot) => (
-                  <li key={snapshot.batch.id} className="grid gap-1 py-2 sm:grid-cols-3">
-                    <span className="font-mono text-xs">{snapshot.batch.batch_code}</span>
+                  <li
+                    key={snapshot.batch.id}
+                    className="grid gap-1 py-2 sm:grid-cols-3"
+                  >
+                    <span className="font-mono text-xs">
+                      {snapshot.batch.batch_code}
+                    </span>
                     <span className="text-sm tabular-nums">
                       {formatInteger(snapshot.batch.current_stock)} ekor
                     </span>

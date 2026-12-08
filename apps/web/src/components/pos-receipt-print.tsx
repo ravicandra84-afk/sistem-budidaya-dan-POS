@@ -288,7 +288,9 @@ export function PosReceiptPrint({
                 className="border-b border-dashed border-slate-300 py-2 last:border-b-0"
               >
                 <p className="text-sm font-bold text-slate-900">
-                  {item.product_name ?? item.species_name ?? receipt.species_name}
+                  {item.product_name ??
+                    item.species_name ??
+                    receipt.species_name}
                 </p>
                 {item.size_label || item.product_sku ? (
                   <p className="text-xs text-slate-600">
@@ -310,8 +312,14 @@ export function PosReceiptPrint({
           </div>
         ) : (
           <>
-            <ReceiptLine label="Spesies / produk" value={receipt.species_name} />
-            <ReceiptLine label="Ukuran / SKU" value={receipt.fish_size ?? "—"} />
+            <ReceiptLine
+              label="Spesies / produk"
+              value={receipt.species_name}
+            />
+            <ReceiptLine
+              label="Ukuran / SKU"
+              value={receipt.fish_size ?? "—"}
+            />
             <ReceiptLine
               label="Jumlah"
               value={`${formatReceiptQuantity(receipt.quantity)} ${receipt.unit || "ekor"}`}

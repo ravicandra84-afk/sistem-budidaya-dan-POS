@@ -916,7 +916,10 @@ export class PosCatalogService {
     unit: string,
   ): void {
     // Batch-tracked quantities are always measured as individual fish.
-    if (trackingMode === "BATCH_TRACKED" && unit.trim().toLowerCase() !== "ekor") {
+    if (
+      trackingMode === "BATCH_TRACKED" &&
+      unit.trim().toLowerCase() !== "ekor"
+    ) {
       throw new ApiException(
         HttpStatus.BAD_REQUEST,
         "INVALID_PAYLOAD",
@@ -943,10 +946,17 @@ export class PosCatalogService {
     const size = product.size_label?.trim();
     if (!species || !size) return;
 
-    // Serialize writes for one active species/size key before checking duplicates.
-    const lockKey = JSON.stringify([species.toLowerCase(), size.toLowerCase()]);
+    // Lock the normalized key while returning a Prisma-readable scalar, not PostgreSQL void.
+    const lockSpecies = species.toLowerCase();
+    const lockSize = size.toLowerCase();
     await transaction.$queryRaw`
-      SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+      WITH advisory_lock AS MATERIALIZED (
+        SELECT pg_advisory_xact_lock(
+          hashtext(${lockSpecies}::text),
+          hashtext(${lockSize}::text)
+        )
+      )
+      SELECT true AS locked FROM advisory_lock
     `;
     const exclusion = excludeProductId
       ? Prisma.sql`AND "id" <> ${excludeProductId}::uuid`
